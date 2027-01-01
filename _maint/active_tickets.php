@@ -13,7 +13,7 @@ require_once __DIR__ . '/../inc/client_actions.php';   /* X-09: comment marks (m
 require_once __DIR__ . '/../inc/kpi.php';
 $pdo = get_wcc_db_connection();
 
-/* People by name, not badge number (fork F006). ticket_actions.escalated_to and ticket_comments.user_name
+/* People by name, not badge number (F006). ticket_actions.escalated_to and ticket_comments.user_name
    hold whatever the write path stamped - a badge number from wcc_tech_name(), now and then a username - so
    they are resolved here, at display time; the stored value is never rewritten. A value that matches no
    account shows as stored, and the 'None' placeholder the takeover form writes (or an empty one) is left

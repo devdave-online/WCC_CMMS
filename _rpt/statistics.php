@@ -1191,7 +1191,7 @@ require_once __DIR__ . '/../inc/head.php';
                 if ($utilization > 85)      { $bar_color = '#ef4444'; $text_color = '#ef4444'; }
                 elseif ($utilization < 40)   { $bar_color = '#10b981'; $text_color = '#10b981'; }
                 else                         { $bar_color = '#3b82f6'; $text_color = '#3b82f6'; }
-                /* Drill-down (fork F016): a card keyed on an account ('u' + tech_user_id) opens that person's
+                /* Drill-down (F016): a card keyed on an account ('u' + tech_user_id) opens that person's
                    tickets in the period. The id travels in a data attribute and the handler reads it from
                    `this`, so no value is ever spliced into handler code. Cards for older rows that carry only
                    a stamped name stay plain: matching tickets by a spelling of a name is what F016 replaced. */

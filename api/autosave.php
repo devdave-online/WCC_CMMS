@@ -2,9 +2,7 @@
 /**
  * api/autosave.php - the draft of the work-order completion form (_maint/wo_takeover.php).
  *
- * F021 from the plant's field fork, REBUILT, not copied. The fork's endpoint checked only that someone was
- * signed in, left its CSRF check commented out, stored whatever JSON arrived under a free-text reference, and
- * the page printed that JSON straight into a <script> block. Here:
+ * F021. How it keeps a draft safe:
  *   - api_guard_perm('manage_work_orders'): the page's own permission, plus the per-request session gate
  *     (deactivated account, forced password change, ...) that auth.php applies to pages;
  *   - a CSRF token on every action, reads included (body "csrf" or the X-CSRF-Token header);

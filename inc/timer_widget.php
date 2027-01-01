@@ -96,8 +96,8 @@ $wcc_timer_inner = static function (): void { ?>
 <?php endif; ?>
 <?php endif; ?>
 <?php if (empty($GLOBALS['wcc_lock_form_done'])): $GLOBALS['wcc_lock_form_done'] = true; ?>
-<?php /* Lock this workstation (lock.php, F027): a POST with the page's CSRF token - the fork used a plain GET
-         link, so any page could lock anybody's screen. The session stays; only the same password unlocks. */ ?>
+<?php /* Lock this workstation (lock.php, F027): a POST with the page's CSRF token - with a plain GET
+         link any page could lock anybody's screen. The session stays; only the same password unlocks. */ ?>
 <form id="wccLockForm" method="post" action="/lock.php" hidden>
   <input type="hidden" name="csrf" value="<?= htmlspecialchars(wcc_csrf_token(), ENT_QUOTES, 'UTF-8') ?>">
   <input type="hidden" name="action" value="lock">

@@ -26,7 +26,7 @@ require_once __DIR__ . '/../inc/action_window.php';
 require_once __DIR__ . '/../inc/private_dir.php';   /* the checklist photo folder: deny-all, read through /_maint/wo_photo.php */
 $pdo = get_wcc_db_connection();
 
-/* F022 (from the plant fork, rebuilt): the technician may state when the job really ran, instead of when the
+/* F022: the technician may state when the job really ran, instead of when the
    buttons were pressed. Such times are stored with work_orders.time_source = 'entered' and audit-logged. */
 const WCC_WO_RETRO_MAX_AGE_DAYS = 30;   /* retro logging is for work recorded late, not for back-filling history:
                                            a month covers a forgotten shift or a weekend, and keeps an entered

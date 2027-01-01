@@ -13,7 +13,7 @@ require_once __DIR__ . '/../inc/client_actions.php';   /* X-09: comment marks (m
 require_once __DIR__ . '/../inc/kpi.php';
 $pdo = get_wcc_db_connection();
 
-/* People by name, not badge number (fork F006): "escalated to" and comment authors are stored as whatever
+/* People by name, not badge number (F006): "escalated to" and comment authors are stored as whatever
    the write path stamped (a badge from wcc_tech_name(), now and then a username) and are resolved here for
    display only - the archive is never rewritten. No match shows the value as stored; the 'None' placeholder
    and empty values are left alone. Same rule as _maint/active_tickets.php. */

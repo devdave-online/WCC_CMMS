@@ -23,7 +23,7 @@ try {
     $stmtCmt->execute([$ticket_id]);
     $comments = $stmtCmt->fetchAll(PDO::FETCH_ASSOC);
 
-    /* The author by name, not badge number (fork F006): user_name is what add_comment.php stamped through
+    /* The author by name, not badge number (F006): user_name is what add_comment.php stamped through
        wcc_tech_name() - a badge, or a username - and it is resolved here for display only. A value that
        matches no account shows as stored. The same rule as the server-rendered list in active_tickets.php,
        so a comment does not change its author's name when the 3-second refresh replaces the list. */
