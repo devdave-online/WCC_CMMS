@@ -1,0 +1,312 @@
+/* Master schedule — design-system tokens only */
+
+.dashboard-container.sched-page {
+    max-width: none;
+    margin: var(--space-4);
+    padding: var(--space-5);
+}
+.sched-page { padding: var(--space-4) var(--space-5); max-width: 100%; }
+.sched-page .page-header { margin-bottom: var(--space-4); }
+.sched-page .page-header .toolbar { margin-bottom: 0; }
+.sched-page .help { font-size: var(--fs-xs); color: var(--text-muted); }
+
+.sched-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-3);
+    margin-bottom: var(--space-4);
+}
+.sched-toolbar .spacer { flex: 1; }
+.sched-toolbar .month-nav {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+}
+.sched-toolbar .month-nav input[type="month"] {
+    width: 11rem;
+    display: inline-block;
+}
+
+.sched-legend {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2) var(--space-3);
+    margin-bottom: var(--space-4);
+    padding: var(--space-3) var(--space-4);
+    background: var(--surface-1);
+    border: 1px solid var(--panel-border);
+    border-radius: var(--radius-md);
+}
+.sched-legend-label {
+    font-size: var(--fs-xs);
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+    margin-right: var(--space-1);
+}
+/* one legend entry: the chip as the grid shows it, then its name when the code is not already the name */
+.sched-legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+.sched-legend-text {
+    font-size: var(--fs-xs);
+    color: var(--text-secondary);
+}
+/* a month with no shifts: say so above the grid */
+.sched-note {
+    margin: 0 0 var(--space-4);
+    padding: var(--space-3) var(--space-4);
+    border: 1px solid var(--info-border, var(--panel-border));
+    border-radius: var(--radius-md);
+    background: var(--info-bg, var(--surface-1));
+    color: var(--text-primary);
+    font-size: 0.9em;
+}
+.sched-note[hidden] { display: none; }
+
+.sched-chip {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    min-height: 1.6rem;
+    padding: 2px 6px;
+    border-radius: var(--radius-sm);
+    font-size: 0.7rem;
+    font-weight: 700;
+    line-height: 1.15;
+    letter-spacing: 0.02em;
+    border: 1px solid transparent;
+    white-space: nowrap;
+}
+.sched-chip.chip-day     { background: var(--c-day-bg);     color: var(--c-day-txt);     border-color: var(--c-day-txt); }
+.sched-chip.chip-night   { background: var(--c-night-bg);   color: var(--c-night-txt);   border-color: var(--c-night-txt); }
+.sched-chip.chip-central { background: var(--c-cen-bg);     color: var(--c-cen-txt);     border-color: var(--c-cen-txt); }
+.sched-chip.chip-weekend { background: var(--c-week-bg);    color: var(--c-week-txt);    border-color: var(--c-week-txt); }
+.sched-chip.chip-pto     { background: var(--c-pto-bg);     color: var(--c-pto-txt);     border-color: var(--c-pto-txt); }
+.sched-chip.chip-sick    { background: var(--c-sick-bg);    color: var(--c-sick-txt);    border-color: var(--c-sick-txt); }
+.sched-chip.chip-custom  { background: var(--c-custom-bg);  color: var(--c-custom-txt);  border-color: var(--c-custom-txt); }
+.sched-chip.chip-holiday { background: var(--c-holiday-bg); color: var(--c-holiday-txt); border-color: var(--c-holiday-txt); }
+.sched-chip.chip-off     { background: var(--c-off-bg);     color: var(--c-off-txt);     border-color: var(--c-off-txt); }
+
+.sched-chip .note-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--warning, #f59e0b);
+    flex-shrink: 0;
+}
+
+.sched-grid-wrap {
+    overflow: auto;
+    background: var(--modal-bg);
+    border: 1px solid var(--panel-border);
+    border-radius: var(--radius-md);
+    max-height: calc(100vh - 220px);
+}
+.sched-grid {
+    border-collapse: separate;
+    border-spacing: 0;
+    width: 100%;
+    font-size: 0.78rem;
+}
+.sched-grid th,
+.sched-grid td {
+    border-right: 1px solid var(--panel-border);
+    border-bottom: 1px solid var(--panel-border);
+    padding: 4px;
+    text-align: center;
+    min-width: 52px;
+    height: 46px;
+    vertical-align: middle;
+}
+.sched-grid th {
+    background: var(--modal-bg);
+    color: var(--text-secondary);
+    font-weight: 600;
+    position: sticky;
+    top: 0;
+    z-index: 4;
+}
+.sched-grid .sticky-col {
+    position: sticky;
+    left: 0;
+    z-index: 5;
+    min-width: 160px;
+    max-width: 200px;
+    text-align: left;
+    padding: 6px 10px;
+    background: var(--modal-bg);
+    font-weight: 600;
+    color: var(--text-primary);
+    box-shadow: 6px 0 10px rgba(0, 0, 0, 0.28);
+}
+.sched-grid th.sticky-col {
+    z-index: 8;
+    background: var(--modal-bg);
+    box-shadow: 6px 0 10px rgba(0, 0, 0, 0.28);
+}
+.sched-grid .day-num { display: block; color: var(--text-primary); }
+.sched-grid .day-dow { display: block; font-weight: 400; color: var(--text-muted); font-size: 0.7rem; }
+
+.sched-grid th.is-weekend:not(.is-holiday),
+.sched-grid td.is-weekend:not(.is-holiday) {
+    background: rgba(251, 113, 133, 0.18);
+}
+.sched-grid th.is-weekend:not(.is-holiday),
+.sched-grid th.is-weekend:not(.is-holiday) .day-num,
+.sched-grid th.is-weekend:not(.is-holiday) .day-dow {
+    color: #fecdd3;
+}
+html.light-theme .sched-grid th.is-weekend:not(.is-holiday),
+html.light-theme .sched-grid td.is-weekend:not(.is-holiday),
+body.light-theme .sched-grid th.is-weekend:not(.is-holiday),
+body.light-theme .sched-grid td.is-weekend:not(.is-holiday) {
+    background: rgba(159, 18, 57, 0.12);
+}
+html.light-theme .sched-grid th.is-weekend:not(.is-holiday),
+html.light-theme .sched-grid th.is-weekend:not(.is-holiday) .day-num,
+html.light-theme .sched-grid th.is-weekend:not(.is-holiday) .day-dow,
+body.light-theme .sched-grid th.is-weekend:not(.is-holiday),
+body.light-theme .sched-grid th.is-weekend:not(.is-holiday) .day-num,
+body.light-theme .sched-grid th.is-weekend:not(.is-holiday) .day-dow {
+    color: #9f1239;
+}
+.sched-grid .is-today { box-shadow: inset 0 0 0 2px var(--text-accent); }
+.sched-grid .is-holiday th,
+.sched-grid th.is-holiday {
+    background: var(--c-holiday-bg);
+    color: var(--c-holiday-txt);
+    cursor: help;
+}
+.sched-grid td.is-holiday {
+    background: color-mix(in srgb, var(--c-holiday-bg) 22%, transparent);
+}
+.sched-grid .group-row td {
+    background: var(--surface-1);
+    text-align: left;
+    font-weight: 700;
+    color: var(--text-accent);
+    padding: 8px 12px;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+    font-size: 0.72rem;
+}
+.sched-grid .cell-day.interactive { cursor: pointer; }
+.sched-grid .cell-day.interactive:hover { background: var(--surface-2, var(--surface-1)); }
+.sched-grid .cell-selected {
+    box-shadow: inset 0 0 0 2px var(--text-accent) !important;
+    background: color-mix(in srgb, var(--text-accent) 16%, transparent) !important;
+}
+
+.sched-empty {
+    padding: var(--space-8);
+    text-align: center;
+    color: var(--text-muted);
+}
+
+.sched-fab {
+    position: fixed;
+    bottom: 28px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 40;
+    display: none;
+}
+.sched-fab.visible { display: inline-flex; }
+
+.sched-holiday-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 180px;
+    overflow-y: auto;
+    margin-bottom: var(--space-3);
+}
+.sched-holiday-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    padding: 6px 8px;
+    border: 1px solid var(--panel-border);
+    border-radius: var(--radius-sm);
+    background: var(--surface-1);
+}
+.sched-holiday-date {
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
+    flex: 0 0 7.2rem;
+    color: var(--text-primary);
+}
+.sched-holiday-row .wcc-input { flex: 1; min-width: 0; padding: 8px; }
+.sched-color-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: var(--space-3);
+}
+.sched-color-card {
+    padding: var(--space-3);
+    border: 1px solid var(--panel-border);
+    border-radius: var(--radius-sm);
+    background: var(--surface-1);
+}
+.sched-color-card input[type="color"] {
+    width: 32px;
+    height: 28px;
+    padding: 0;
+    border: 1px solid var(--panel-border);
+    background: transparent;
+    cursor: pointer;
+}
+
+.sched-pattern-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    margin-bottom: 8px;
+}
+
+.sched-check {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    padding: 6px 12px;
+    border: 1px solid var(--panel-border);
+    border-radius: 999px;
+    background: var(--surface-1);
+    font-size: var(--fs-sm);
+    cursor: pointer;
+    user-select: none;
+    color: var(--text-primary);
+}
+.sched-check input { margin: 0; }
+.sched-time-row { display: flex; gap: var(--space-3); }
+.sched-time-row .field { flex: 1; margin-bottom: 0; }
+.sched-holiday-add { display: flex; gap: var(--space-2); align-items: flex-end; flex-wrap: wrap; }
+.sched-holiday-add .field { flex: 1; min-width: 10rem; margin-bottom: 0; }
+.sched-color-card .sched-chip { margin-top: var(--space-2); }
+.sched-select-all { font-size: var(--fs-xs); }
+.sched-select-all a { color: var(--text-accent); }
+.sched-roster-wrap {
+    max-height: 420px;
+    overflow: auto;
+    border: 1px solid var(--panel-border);
+    border-radius: var(--radius-sm);
+    margin-bottom: var(--space-4);
+}
+.wcc-modal-content.wcc-modal-xl { max-width: min(96vw, 1100px); }
+
+@media (max-width: 768px) {
+    .sched-page { padding: var(--space-3); }
+    /* the rule above lost to .dashboard-container.sched-page; and the title sat under the floating menu button (OP-39) */
+    .dashboard-container.sched-page { padding: 68px var(--space-3) var(--space-3); }
+    .sched-grid .sticky-col { min-width: 120px; }
+    .sched-color-grid { grid-template-columns: 1fr; }
+}

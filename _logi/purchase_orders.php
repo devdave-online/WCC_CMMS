@@ -1,4 +1,8 @@
 <?php
+
+
+require_once __DIR__ . '/../inc/i18n.php';   /* __() / __e() below - loaded here, not assumed */
+require_once __DIR__ . '/../inc/csp.php';   /* WCC_CN - the nonce this file's markup carries */
 include __DIR__ . '/../auth.php';
 require_once __DIR__ . '/../rbac.php';
 // Approvers (cost sign-off) and Storekeepers (fulfilment) both work this ledger.
@@ -10,21 +14,50 @@ if (!can('approve_purchase_orders') && !can('fulfill_purchase_orders')) {
 require_once __DIR__ . '/../inc/db.php';
 require_once __DIR__ . '/../inc/audit.php';
 require_once __DIR__ . '/../inc/csrf.php';
+require_once __DIR__ . '/../inc/demo_mode.php';
 $pdo = get_wcc_db_connection();
+require_once __DIR__ . '/../inc/pagination.php';
+
+wcc_demo_guard_post([], [
+    'action_po_id' => 'Purchase order changes',
+    'process_receipt' => 'Receiving stock',
+    'save_procurement' => 'Procurement settings',
+    'set_currency_po_id' => 'Purchase order changes',
+]);
+require_once __DIR__ . '/../inc/currency.php';   /* OP-47: transaction / plant currency, fixing at approval */
 
 try {
-    // Procurement workflow policy (toggle + auto-approve limit) lives HERE, with the
-    // people who run procurement — and is gated by the cost-approval permission,
-    // NOT the generic manage_settings admin permission.
+    // Procurement workflow policy (the approval toggle) lives HERE, with the people who run procurement —
+    // gated by the cost-approval permission, NOT the generic manage_settings admin permission. The
+    // auto-approve limit moved with the currencies (OP-47): its mode and limits are amounts in a currency,
+    // set on /_logi/currencies.php by holders of manage_currencies. This form no longer writes it.
     if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'save_procurement') {
         wcc_csrf_require();
         if (can('approve_purchase_orders')) {
             $enabled = isset($_POST['procurement_workflow_enabled']) ? '1' : '0';
-            $limit = max(0, (float)($_POST['po_auto_approve_limit'] ?? 0));
             $pdo->prepare("UPDATE app_settings SET setting_value = ? WHERE setting_key = 'procurement_workflow_enabled'")->execute([$enabled]);
-            $pdo->prepare("UPDATE app_settings SET setting_value = ? WHERE setting_key = 'po_auto_approve_limit'")->execute([(string)$limit]);
         }
         header("Location: /_logi/purchase_orders.php" . (can('approve_purchase_orders') ? "?msg=workflow_saved" : ""));
+        exit;
+    }
+
+    // OP-47: the transaction currency of an order that is not binding yet (Draft / Pending Approval) -
+    // approvers only; the order is re-priced with today's rates and still needs its approval.
+    if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['set_currency_po_id'])) {
+        wcc_csrf_require();
+        if (can('approve_purchase_orders')) {
+            $cur_po_id = (int)$_POST['set_currency_po_id'];
+            $pdo->beginTransaction();
+            try {
+                $errs = wcc_po_change_currency($pdo, $cur_po_id, (string)($_POST['transaction_currency'] ?? ''));
+                $pdo->commit();
+            } catch (Throwable $e) {
+                if ($pdo->inTransaction()) { $pdo->rollBack(); }
+                throw $e;
+            }
+            $_SESSION['po_fx_notice'] = $errs ? ['err', implode(' ', $errs)] : ['ok', __('logi.fx.currency_changed')];
+        }
+        header("Location: /_logi/purchase_orders.php");
         exit;
     }
 
@@ -66,10 +99,25 @@ try {
             $orig = $_FILES['invoice_file']['name'];
             $ext  = strtolower(pathinfo($orig, PATHINFO_EXTENSION));
             $allowed = ['pdf','png','jpg','jpeg','webp'];
-            if ($inv_po_id > 0 && in_array($ext, $allowed) && is_uploaded_file($tmp)) {
+            /* 2026-10-29: uploads/invoices did not exist, so every upload died on the move ("Something went wrong"), and
+               the file was meant to be served straight from the web root to anyone with its address. Now a deny-all
+               folder read only through /_logi/po_invoice.php, the content checked as well as the name, and a
+               refusal that says why. */
+            require_once __DIR__ . '/../inc/private_dir.php';
+            $mime = is_uploaded_file($tmp) ? (string)(new finfo(FILEINFO_MIME_TYPE))->file($tmp) : '';
+            $invDir = __DIR__ . '/../uploads/invoices';
+            if ($inv_po_id > 0 && (!in_array($ext, $allowed, true) || !in_array($mime, ['application/pdf', 'image/png', 'image/jpeg', 'image/webp'], true))) {
+                $_SESSION['po_fx_notice'] = ['err', __('logi.purchase_orders.invoice_bad_type')];
+            } elseif ($inv_po_id > 0 && !wcc_private_dir_ready($invDir, 'Supplier invoices: NOTHING here is served - /_logi/po_invoice.php reads them for whoever may see the order.')) {
+                error_log('[WCC purchase_orders] uploads/invoices could not be made safe: the invoice of PO ' . $inv_po_id . ' was not stored');
+                $_SESSION['po_fx_notice'] = ['err', __('logi.purchase_orders.invoice_not_stored')];
+            } elseif ($inv_po_id > 0) {
                 $fname = 'invoice_po' . $inv_po_id . '_' . time() . '.' . $ext;
-                $dest  = __DIR__ . '/../uploads/invoices/' . $fname;
-                if (move_uploaded_file($tmp, $dest)) {
+                $dest  = $invDir . '/' . $fname;
+                if (!move_uploaded_file($tmp, $dest)) {
+                    $_SESSION['po_fx_notice'] = ['err', __('logi.purchase_orders.invoice_not_stored')];
+                } else {
+                    $_SESSION['po_fx_notice'] = ['ok', __('logi.purchase_orders.invoice_stored')];
                     // One invoice per PO: replace any existing.
                     $pdo->prepare("DELETE FROM po_documents WHERE po_id = ? AND doc_type = 'invoice'")->execute([$inv_po_id]);
                     $pdo->prepare("INSERT INTO po_documents (po_id, doc_type, file_path, original_name, uploaded_by) VALUES (?, 'invoice', ?, ?, ?)")
@@ -94,40 +142,85 @@ try {
 
             // Handle State Change — authorize the specific transition by permission.
             if ($new_status) {
-                $transition_ok = false;
-                if ($new_status === 'Issued') {
-                    $transition_ok = can('approve_purchase_orders');                 // cost sign-off
-                } elseif (in_array($new_status, ['Shipped', 'In Transit', 'Closed'])) {
-                    $transition_ok = can('fulfill_purchase_orders');                  // logistics
-                } elseif ($new_status === 'Cancelled') {
-                    $transition_ok = can('approve_purchase_orders') || can('fulfill_purchase_orders');
+                require_once __DIR__ . '/../inc/procurement.php';
+                $old_st = $pdo->prepare("SELECT status FROM purchase_orders WHERE po_id = ?");
+                $old_st->execute([$action_po_id]);
+                $old_status = $old_st->fetchColumn();
+                $transition_ok = $old_status && wcc_po_transition_allowed($old_status, $new_status, 'can');
+                /* Partially/Fully Received are set by Process Receipt, which moves the stock and charges the
+                   budget. As a plain status they marked an order received with neither (2026-10-12). */
+                if (in_array($new_status, ['Partially Received', 'Fully Received'], true)) { $transition_ok = false; }
+                /* DR-07 A13 (David 2026-10-22): closing a partly received order is a short close - the step note is its
+                   reason, the missing quantities are recorded as not received and the budget is charged for what came
+                   (wcc_po_close_short, as REST). It was a plain status: no reason, nothing recorded, no budget charge. */
+                if ($transition_ok && $old_status === 'Partially Received' && $new_status === 'Closed') {
+                    $transition_ok = false;
+                    $short = wcc_po_close_short($pdo, $action_po_id, (int)$user_id, $step_note);
+                    $_SESSION['po_fx_notice'] = $short['ok']
+                        ? ['ok', __n('po.short.closed', $short['short_lines'], ['n' => $short['short_lines']])]
+                        : ['err', wcc_po_close_short_error_text($short['error'])];
+                } elseif (!$transition_ok) {
+                    /* a step the order cannot take, or this person may not make, did nothing and said nothing */
+                    $_SESSION['po_fx_notice'] = ['err', __('po.step_refused', ['from' => __enum('po.status', (string)$old_status), 'to' => __enum('po.status', (string)$new_status)])];
                 }
 
                 if ($transition_ok) {
-                    // Get old status
-                    $old_st = $pdo->prepare("SELECT status FROM purchase_orders WHERE po_id = ?");
-                    $old_st->execute([$action_po_id]);
-                    $old_status = $old_st->fetchColumn();
+                    /* OP-47: approval (-> Issued) makes the amounts binding - converted and fixed with today's
+                       rates in the same transaction, or refused (nothing changes) while a rate is missing */
+                    $pdo->beginTransaction();
+                    try {
+                        $fix = $new_status === 'Issued' ? wcc_po_fix_amounts($pdo, $action_po_id) : ['ok' => true, 'error' => null];
+                        if ($fix['ok']) {
+                            $pdo->prepare("UPDATE purchase_orders SET status = ? WHERE po_id = ?")->execute([$new_status, $action_po_id]);
 
-                    $pdo->prepare("UPDATE purchase_orders SET status = ? WHERE po_id = ?")->execute([$new_status, $action_po_id]);
-
-                    // Log (with optional per-step comment)
-                    $pdo->prepare("INSERT INTO po_status_logs (po_id, action_type, status_from, status_to, note, changed_by) VALUES (?, ?, ?, ?, ?, ?)")
-                        ->execute([$action_po_id, 'Status Update', $old_status, $new_status, ($step_note !== '' ? $step_note : null), $user_id]);
+                            // Log (with optional per-step comment)
+                            $pdo->prepare("INSERT INTO po_status_logs (po_id, action_type, status_from, status_to, note, changed_by) VALUES (?, ?, ?, ?, ?, ?)")
+                                ->execute([$action_po_id, 'Status Update', $old_status, $new_status, ($step_note !== '' ? $step_note : null), $user_id]);
+                            $pdo->commit();
+                            if ($new_status === 'Issued') {
+                                /* OP-66 gap (David 2026-10-22): approving here tells the fulfilment people, as the REST approval does */
+                                require_once __DIR__ . '/../inc/notify_events.php';
+                                $pn = $pdo->prepare('SELECT po_number FROM purchase_orders WHERE po_id = ?');
+                                $pn->execute([$action_po_id]);
+                                wcc_notify_event_send($pdo, 'po.awaiting', [], (int)$user_id, 'notify.po.approved',
+                                    ['po' => (string)($pn->fetchColumn() ?: ('#' . $action_po_id))], '/_logi/purchase_orders.php', 'info');
+                            }
+                        } else {
+                            $pdo->rollBack();
+                            $_SESSION['po_fx_notice'] = ['err', (string)$fix['error']];
+                        }
+                    } catch (Throwable $e) {
+                        if ($pdo->inTransaction()) { $pdo->rollBack(); }
+                        throw $e;
+                    }
                 }
             }
 
             // Handle Receiving (fulfilment only)
             if (isset($_POST['process_receipt']) && can('fulfill_purchase_orders')) {
+                require_once __DIR__ . '/../inc/procurement.php';
+                /* One receipt of an order at a time (2026-10-28): two people receiving the same delivery both read the same
+                   remaining quantity and both booked it - stock rose twice. The order row is locked for the whole receipt. */
+                $pdo->beginTransaction();
+                $recv_st = $pdo->prepare("SELECT status, po_number FROM purchase_orders WHERE po_id = ? FOR UPDATE");
+                $recv_st->execute([$action_po_id]);
+                $recv_row = $recv_st->fetch(PDO::FETCH_ASSOC) ?: ['status' => null, 'po_number' => ''];
+                $recv_status = $recv_row['status'];
+                if (!wcc_po_can_receive($recv_status)) {
+                    $pdo->rollBack();
+                    header('Location: /_logi/purchase_orders.php?err=receive_state');
+                    exit;
+                }
                 $receive_qty = $_POST['receive_qty'] ?? [];
+                $received_units = 0;   /* what this receipt took in, for the page's answer */
                 
                 foreach($receive_qty as $po_item_id => $qty_to_receive) {
                     $po_item_id = (int)$po_item_id;
                     $qty_to_receive = (int)$qty_to_receive;
                     
                     if ($qty_to_receive > 0) {
-                        $itm_st = $pdo->prepare("SELECT pi.part_id, pi.ordered_qty, pi.received_qty, pi.status, ip.part_name FROM po_items pi LEFT JOIN inventory_parts ip ON pi.part_id = ip.part_id WHERE pi.po_item_id = ?");
-                        $itm_st->execute([$po_item_id]);
+                        $itm_st = $pdo->prepare("SELECT pi.part_id, pi.ordered_qty, pi.received_qty, pi.status, COALESCE(pi.part_name, ip.part_name) AS part_name FROM po_items pi LEFT JOIN inventory_parts ip ON pi.part_id = ip.part_id WHERE pi.po_item_id = ? AND pi.po_id = ?");
+                        $itm_st->execute([$po_item_id, $action_po_id]);
                         $itm = $itm_st->fetch();
                         
                         if ($itm) {
@@ -144,6 +237,7 @@ try {
                             
                             $pdo->prepare("UPDATE po_items SET received_qty = ?, status = ? WHERE po_item_id = ?")
                                 ->execute([$new_rcvd, $itm_status, $po_item_id]);
+                            $received_units += $qty_to_receive;
                                 
                             // Update Inventory + Phase 5 ledger + audit
                             $pdo->prepare("UPDATE inventory_parts SET stock_level = stock_level + ? WHERE part_id = ?")
@@ -160,6 +254,13 @@ try {
                     }
                 }
                 
+                if ($received_units === 0) {   /* nothing taken in: no status step, no trail line ("Receipt Processed" for nothing) */
+                    $pdo->rollBack();
+                    $_SESSION['po_fx_notice'] = ['err', __('logi.purchase_orders.received_none')];
+                    header("Location: /_logi/purchase_orders.php");
+                    exit;
+                }
+
                 // Re-evaluate PO Status
                 $chk = $pdo->prepare("SELECT SUM(ordered_qty) as t_ord, SUM(received_qty) as t_rcv FROM po_items WHERE po_id = ?");
                 $chk->execute([$action_po_id]);
@@ -173,34 +274,56 @@ try {
                 $pdo->prepare("UPDATE purchase_orders SET status = ? WHERE po_id = ?")->execute([$final_status, $action_po_id]);
                 
                 if ($final_status === 'Fully Received' && $old_po_status !== 'Fully Received') {
-                    $po_info_stmt = $pdo->prepare("SELECT dept_id, total_amount, po_number FROM purchase_orders WHERE po_id = ?");
+                    /* OP-47: department budgets are plant-currency amounts, so receipt consumes the order's
+                       PLANT amount, fixed at approval. An order stored before 0067 without one consumes its old
+                       total as it always did, and the log line says it was never converted. */
+                    $po_info_stmt = $pdo->prepare("SELECT dept_id, total_amount, total_plant, plant_currency, transaction_currency, fx_state, po_number FROM purchase_orders WHERE po_id = ?");
                     $po_info_stmt->execute([$action_po_id]);
                     $po_info = $po_info_stmt->fetch();
                     if ($po_info && $po_info['dept_id']) {
-                        $pdo->prepare("UPDATE departments SET budget_consumed = budget_consumed + ? WHERE dept_id = ?")->execute([$po_info['total_amount'], $po_info['dept_id']]);
-                        $pdo->prepare("INSERT INTO department_budget_logs (dept_id, action_type, amount, notes, changed_by) VALUES (?, 'Consume', ?, ?, ?)")->execute([$po_info['dept_id'], $po_info['total_amount'], "PO Received: " . $po_info['po_number'], $user_id]);
+                        $consume = $po_info['total_plant'] !== null ? (float)$po_info['total_plant'] : (float)$po_info['total_amount'];
+                        $consumeNote = "PO Received: " . $po_info['po_number']
+                            . ($po_info['total_plant'] !== null
+                                ? ' (' . wcc_fx_money((float)$po_info['total_plant'], (string)$po_info['plant_currency']) . ')'
+                                : ' (legacy order, not converted to the plant currency)');
+                        $pdo->prepare("UPDATE departments SET budget_consumed = budget_consumed + ? WHERE dept_id = ?")->execute([$consume, $po_info['dept_id']]);
+                        $pdo->prepare("INSERT INTO department_budget_logs (dept_id, action_type, amount, notes, changed_by) VALUES (?, 'Consume', ?, ?, ?)")->execute([$po_info['dept_id'], $consume, $consumeNote, $user_id]);
                     }
                 }
                 
                 $pdo->prepare("INSERT INTO po_status_logs (po_id, action_type, status_from, status_to, changed_by) VALUES (?, ?, ?, ?, ?)")
                     ->execute([$action_po_id, 'Receipt Processed', $old_po_status, $final_status, $user_id]);
+                $pdo->commit();
+                /* the page said nothing after a receipt (and a receipt of nothing changed nothing as silently - above) */
+                $_SESSION['po_fx_notice'] = ['ok', __n('logi.purchase_orders.received_ok', $received_units,
+                    ['po' => (string)$recv_row['po_number'], 'status' => __enum('po.status', (string)$final_status)])];
             }
             header("Location: /_logi/purchase_orders.php");
             exit;
         }
     }
 
-    $stmt = $pdo->query("
-        SELECT p.*, v.vendor_name, u.username
-        FROM purchase_orders p 
-        LEFT JOIN vendors_suppliers v ON p.vendor_id = v.vendor_id 
-        LEFT JOIN users u ON p.created_by = u.user_id 
-        ORDER BY p.po_id DESC
-    ");
+    /* OB1.5.0 (P1) */
+    $pg = wcc_page_params(50);
+    [$searchSql, $searchBind] = wcc_search_clause($pg['q'], [
+        'p.po_number',
+        'p.status',
+        'v.vendor_name',
+        'u.username',
+    ]);
+    $base = ' FROM purchase_orders p
+               LEFT JOIN vendors_suppliers v ON p.vendor_id = v.vendor_id
+               LEFT JOIN users u ON p.created_by = u.user_id
+               WHERE 1=1' . ($searchSql ? ' AND ' . $searchSql : '');
+    $c = $pdo->prepare('SELECT COUNT(*)' . $base);
+    $c->execute($searchBind);
+    $totalItems = (int)$c->fetchColumn();
+    $stmt = $pdo->prepare('SELECT p.*, v.vendor_name, u.username' . $base . ' ORDER BY p.po_id DESC' . wcc_limit_clause($pg));
+    $stmt->execute($searchBind);
     $items = $stmt->fetchAll(PDO::FETCH_ASSOC);
     
     $item_stmt = $pdo->query("
-        SELECT i.*, p.part_name, p.internal_code 
+        SELECT i.*, COALESCE(i.part_name, p.part_name) AS part_name, p.internal_code   -- DR-01: the name the line was raised with
         FROM po_items i
         LEFT JOIN inventory_parts p ON i.part_id = p.part_id
     ");
@@ -234,15 +357,29 @@ try {
         }
     } catch (Exception $e) { /* table may not exist pre-migration */ }
 
-} catch (PDOException $e) { die("DB Error: " . $e->getMessage()); }
+    /* OP-47: what the currency forms offer, and the auto-approve policy the workflow dialog describes */
+    $fxPlant   = wcc_plant_currency($pdo);
+    $fxChoices = wcc_fx_txn_choices($pdo);
+    $fxMode    = wcc_fx_mode($pdo);
+    $fxLimit   = wcc_fx_plant_limit($pdo);
+    $fxLimits  = [];
+    foreach (wcc_currencies($pdo) as $fxCode => $fxRow) {
+        if ($fxRow['approve_limit'] !== null) { $fxLimits[] = wcc_fx_money((float)$fxRow['approve_limit'], (string)$fxCode); }
+    }
+
+} catch (PDOException $e) { wcc_user_error(__('error.load.page'), 'DB Error: ' . $e->getMessage()); /* was die() echoing the raw PDO message. Audit 2026-09-06 */ }
 require_once __DIR__ . '/../rbac.php';
 require_once __DIR__ . '/../_trck/tracking_stepper.php';
+$fxNotice = $_SESSION['po_fx_notice'] ?? null;
+unset($_SESSION['po_fx_notice']);
 ?>
 <?php
-$page_title = __('po.title');
+$page_title = __('nav.purchase_orders');
+require_once __DIR__ . '/../inc/version.php';
+$extra_css = [wcc_asset('/css/pcm.css')];   /* pcm-chip / pcm-notice for the currency states */
 require_once __DIR__ . '/../inc/head.php';
 ?>
-    <style>
+    <style nonce="<?= WCC_CN ?>">
         .filter-token { background: var(--panel-bg); border: 1px solid var(--text-accent); border-radius: 16px; padding: 4px 12px; font-size: 0.85em; color: var(--text-primary); display: flex; align-items: center; gap: 8px; box-shadow: 0 2px 5px rgba(0,0,0,0.1); backdrop-filter: blur(10px); animation: fadeIn 0.2s ease-out; }
         .filter-token span { font-weight: bold; color: var(--text-accent); }
         .filter-token-close { cursor: pointer; color: var(--danger); font-weight: bold; transition: transform 0.2s; }
@@ -274,7 +411,7 @@ require_once __DIR__ . '/../inc/head.php';
         .action-btn.reject { background: linear-gradient(135deg, #ef4444, #dc2626); }
         .action-btn.receive { background: linear-gradient(135deg, #10b981, #059669); }
     </style>
-    <script>
+    <script nonce="<?= WCC_CN ?>">
         // --- Accordion Logic ---
         function toggleAccordion(poId, rowElement) {
             const detailsRow = document.getElementById('details-' + poId);
@@ -290,137 +427,83 @@ require_once __DIR__ . '/../inc/head.php';
         }
 
         // --- Restore Search Logic ---
-        let activeFilters = [];
-        let filterIdCounter = 0;
-        let activeColumnIndex = -1;
-
-        function getColumnName(index) {
-            let th = document.querySelector("#poTable thead tr").children[index];
-            return th ? (th.innerText || th.textContent).trim() : "Column";
-        }
-
-        function createFilterToken(colIndex, query) {
-            let colName = getColumnName(colIndex);
-            let id = 'filter-' + filterIdCounter++;
-            activeFilters.push({ id: id, colIndex: colIndex, query: query.toUpperCase() });
-            let area = document.getElementById('activeFiltersArea');
-            let token = document.createElement('div');
-            token.id = id;
-            token.className = 'filter-token';
-            token.innerHTML = '<span>' + colName + ':</span> ' + query + ' <div class="filter-token-close" onclick="removeFilterToken(\'' + id + '\')">✖</div>';
-            if (typeof wccAppendFilterToken === 'function') { wccAppendFilterToken(area, token); } else { area.appendChild(token); }
-        }
-
-        function removeFilterToken(id) {
-            activeFilters = activeFilters.filter(f => f.id !== id);
-            let token = document.getElementById(id);
-            if (token) token.remove();
+        
+        function handleSearchInput(ev) {
             filterTable();
         }
 
-        function handleSearchInput(ev) {
-            if (ev.key === 'Enter' && activeColumnIndex > -1 && ev.target.value.trim() !== '') {
-                lockToken();
-            } else {
-                filterTable();
-            }
-        }
-
-        function lockToken() {
-            var input = document.getElementById("ledgerSearch");
-            var query = input.value.trim();
-            if (query !== '' && activeColumnIndex > -1) {
-                createFilterToken(activeColumnIndex, query);
-                input.value = '';
-                resetSearchPosition();
-            }
-        }
-
         function filterTable() {
-            var input = document.getElementById("ledgerSearch");
-            var globalFilter = input.value.toUpperCase();
-            var table = document.getElementById("poTable");
+            var globalInput = document.getElementById("ledgerSearch");
+            var globalFilter = globalInput ? globalInput.value.toUpperCase() : "";
+            var table = document.querySelector(".data-table"); // Find the table
+            if(!table) return;
             var tr = table.getElementsByClassName("parent-row");
+            var colFilters = document.querySelectorAll(".col-filter");
 
             for (let i = 0; i < tr.length; i++) {
                 let matchFound = true;
                 let tds = tr[i].getElementsByTagName("td");
 
-                for (let f of activeFilters) {
-                    let cell = tds[f.colIndex];
-                    if (cell) {
-                        let txt = cell.textContent || cell.innerText;
-                        if (txt.toUpperCase().indexOf(f.query) === -1) { matchFound = false; break; }
+                const cellMatch = (typeof wccTableCellMatches === 'function')
+                    ? wccTableCellMatches
+                    : function (cell, q) {
+                        const txt = (cell.textContent || cell.innerText || '').toUpperCase();
+                        return txt.indexOf(String(q || '').toUpperCase()) !== -1;
+                    };
+
+                // Column filters
+                for (let input of colFilters) {
+                    let colIdx = parseInt(input.getAttribute("data-col"));
+                    let q = input.value.toUpperCase();
+                    if (q !== "") {
+                        let cell = tds[colIdx];
+                        if (cell && !cellMatch(cell, q)) { matchFound = false; break; }
                     }
                 }
 
+                // Dropdown Candy Filters
+                if (typeof activeCandyFilters !== 'undefined') {
+                    if (matchFound && activeCandyFilters.Workshop && activeCandyFilters.Workshop.length > 0) {
+                        let rPlant = tr[i].getAttribute('data-plant') || '';
+                        if (!activeCandyFilters.Workshop.includes(rPlant)) matchFound = false;
+                    }
+                    if (matchFound && activeCandyFilters.Line && activeCandyFilters.Line.length > 0) {
+                        let rLine = tr[i].getAttribute('data-line') || '';
+                        if (!activeCandyFilters.Line.includes(rLine)) matchFound = false;
+                    }
+                    if (matchFound && activeCandyFilters.Category && activeCandyFilters.Category.length > 0) {
+                        let rCat = tr[i].getAttribute('data-cat') || '';
+                        if (!activeCandyFilters.Category.includes(rCat)) matchFound = false;
+                    }
+                }
+
+                // Global filter
                 if (matchFound && globalFilter !== "") {
-                    if (activeColumnIndex > -1) {
-                        let cell = tds[activeColumnIndex];
-                        if (cell) {
-                            let txt = cell.textContent || cell.innerText;
-                            if (txt.toUpperCase().indexOf(globalFilter) === -1) matchFound = false;
-                        }
-                    } else {
-                        let globalMatch = false;
-                        for (let j = 0; j < tds.length; j++) { 
-                            if (tds[j]) {
-                                let txt = tds[j].textContent || tds[j].innerText;
-                                if (txt.toUpperCase().indexOf(globalFilter) > -1) { globalMatch = true; break; }
-                            }
-                        }
-                        if (!globalMatch) matchFound = false;
+                    let globalMatch = false;
+                    for (let j = 0; j < tds.length; j++) {
+                        if (tds[j] && cellMatch(tds[j], globalFilter)) { globalMatch = true; break; }
                     }
+                    if (!globalMatch) matchFound = false;
                 }
 
-                tr[i].style.display = matchFound ? "" : "none";
+                if (matchFound) {
+                    tr[i].style.display = "";
+                } else {
+                    tr[i].style.display = "none";
+                    tr[i].classList.remove('is-expanded');
+                    let nextRow = tr[i].nextElementSibling;
+                    if (nextRow && nextRow.classList.contains('child-row')) {
+                        nextRow.style.display = "none";
+                    }
+                }
             }
         
             if (typeof wccRefreshSearchMatchCount === 'function') {
-                wccRefreshSearchMatchCount(tr, globalFilter !== '' || activeFilters.length > 0);
+                let anyColFilter = Array.from(colFilters).some(inp => inp.value !== "");
+                wccRefreshSearchMatchCount(tr, globalFilter !== '' || anyColFilter);
             }
         }
-
-        function allowDrop(ev) { ev.preventDefault(); }
-        function dragSearch(ev) { ev.dataTransfer.setData("text", ev.target.id); }
-        function dropSearch(ev, thElement) {
-            ev.preventDefault();
-            var container = document.getElementById("searchContainerOrig");
-            var input = document.getElementById("ledgerSearch");
-            var lockBtn = document.getElementById("lockTokenBtn");
-            var colIndex = Array.from(thElement.parentNode.children).indexOf(thElement);
-            var query = input.value.trim();
-
-            if (query !== '') {
-                createFilterToken(colIndex, query);
-                input.value = '';
-                resetSearchPosition();
-            } else {
-                thElement.appendChild(container);
-                container.style.marginTop = '10px';
-                input.style.width = '100%';
-                input.placeholder = 'Type & click 📌 to Lock';
-                activeColumnIndex = colIndex;
-                lockBtn.style.display = 'block';
-                input.focus();
-                filterTable();
-            }
-        }
-
-        function resetSearchPosition() {
-            let wrapper = document.getElementById('searchWrapper');
-            let container = document.getElementById('searchContainerOrig');
-            let input = document.getElementById('ledgerSearch');
-            let lockBtn = document.getElementById('lockTokenBtn');
-            
-            wrapper.appendChild(container);
-            container.style.marginTop = '0';
-            input.style.width = '';
-            input.placeholder = (typeof t === 'function' ? t('search.placeholder_po') : 'Search purchase orders... (Drag to column)');
-            lockBtn.style.display = 'none';
-            activeColumnIndex = -1;
-            filterTable();
-        }
+    
 
     
         // search match count init — show total on load
@@ -436,40 +519,55 @@ require_once __DIR__ . '/../inc/head.php';
         })();
     </script>
 <?php include __DIR__ . '/../nav.php'; ?>
-    <div class="dashboard-container">
-        <div class="page-header" style="margin-bottom:10px;">
-            <h1><?= __e('po.title') ?></h1>
-            <div style="display:flex; gap:10px; align-items:center;">
-                <?php if (can('manage_settings')): ?>
-                <a href="/_mgmt/admin_panel.php" class="nav-btn" style="white-space:nowrap;">← Return to Admin Panel</a>
+    <main class="dashboard-container">
+        <div class="page-header" data-cn="<?= WCC_CN ?>" data-css="margin-bottom:10px;">
+            <h1><?= __e('nav.purchase_orders') ?></h1>
+            <div data-cn="<?= WCC_CN ?>" data-css="display:flex; gap:10px; align-items:center;">
+                <?php if (wcc_admin_panel_opens()): ?>
+                <a href="/_mgmt/admin_panel.php" class="nav-btn" data-cn="<?= WCC_CN ?>" data-css="white-space:nowrap;">← <?= __e('settings.return_admin') ?></a>
                 <?php endif; ?>
                 <?php if (can('approve_purchase_orders')): ?>
-                <button type="button" class="pill-btn pill-info" onclick="openWccModal('workflowModal')" title="Approval workflow settings" style="white-space:nowrap;">⚙️ Workflow</button>
+                <button type="button" class="pill-btn pill-info" data-cn="<?= WCC_CN ?>" data-on-click="openWccModal('workflowModal')" title="<?= __e('logi.purchase_orders.approval_workflow_settings') ?>" data-css="white-space:nowrap;">⚙️ <?= __e('logi.purchase_orders.workflow_btn') ?></button>
+                <?php endif; ?>
+                <?php if (can('manage_currencies')): ?>
+                <a href="/_logi/currencies.php" class="pill-btn pill-info" data-cn="<?= WCC_CN ?>" data-css="white-space:nowrap;">💱 <?= __e('logi.fx.currencies_btn') ?></a>
                 <?php endif; ?>
                 <div id="searchWrapper">
-                    <div id="searchContainerOrig" style="display:inline-block; position:relative; width:100%;" draggable="true" ondragstart="dragSearch(event)">
-                        <span style="position:absolute; left:12px; top:50%; transform:translateY(-50%); color:var(--text-secondary); pointer-events:none; font-size:1.1em;">🔍</span>
-                        <input type="text" id="ledgerSearch" onkeyup="handleSearchInput(event)" ondblclick="resetSearchPosition()" placeholder="<?= __e('search.placeholder_po') ?>" style="padding:8px 35px 8px 35px; border-radius:20px; border: 1px solid var(--text-accent); background:var(--input-bg); color:var(--text-primary); transition: all 0.3s; box-sizing: border-box;">
-                        <span id="lockTokenBtn" onclick="lockToken()" style="display:none; position:absolute; right:10px; top:50%; transform:translateY(-50%); cursor:pointer; font-size:1.1em; transition: transform 0.2s;" title="Lock Token" onmouseover="this.style.transform='translateY(-50%) scale(1.2)'" onmouseout="this.style.transform='translateY(-50%) scale(1)'">🔒</span>
+                    <div id="searchContainerOrig" data-cn="<?= WCC_CN ?>" data-css="display:inline-block; position:relative; width:100%;" >
+                        <span data-cn="<?= WCC_CN ?>" data-css="position:absolute; left:12px; top:50%; transform:translateY(-50%); color:var(--text-secondary); pointer-events:none; font-size:1.1em;">🔍</span>
+                        <input type="text" id="ledgerSearch" data-cn="<?= WCC_CN ?>" data-on-keyup="handleSearchInput(event)"  placeholder="<?= __e('search.placeholder_po') ?>" data-css="padding:8px 35px 8px 35px; border-radius:20px; border: 1px solid var(--text-accent); background:var(--input-bg); color:var(--text-primary); transition: all 0.3s; box-sizing: border-box;">
+                        
                     </div>
                 </div>
             </div>
         </div>
-        <div id="activeFiltersArea" style="display:flex; gap:8px; margin-bottom:15px; flex-wrap:wrap; min-height:30px; align-items:center;">
+        <div id="activeFiltersArea" data-cn="<?= WCC_CN ?>" data-css="display:flex; gap:8px; margin-bottom:15px; flex-wrap:wrap; min-height:30px; align-items:center;">
             <span id="searchMatchCount" class="search-match-count" aria-live="polite"></span>
         </div>
-        
-        <div class="table-container" style="overflow-x:auto;">
+        <?php if (is_array($fxNotice)): ?>
+        <div class="pcm-notice <?= $fxNotice[0] === 'ok' ? 'is-ok' : 'is-err' ?>" role="status" id="poFxNotice"><?= htmlspecialchars((string)$fxNotice[1]) ?></div>
+        <?php endif; ?>
+
+        <div class="table-container" data-cn="<?= WCC_CN ?>" data-css="overflow-x:auto;">
+            <?= wcc_pager_html($pg, $totalItems, 'orders') ?>
             <table class="data-table" id="poTable">
                 <thead>
                     <tr>
-                        <th ondrop="dropSearch(event, this)" ondragover="allowDrop(event)">PO #</th>
-                        <th ondrop="dropSearch(event, this)" ondragover="allowDrop(event)">Vendor</th>
-                        <th ondrop="dropSearch(event, this)" ondragover="allowDrop(event)">Total Amount</th>
-                        <th ondrop="dropSearch(event, this)" ondragover="allowDrop(event)">Status</th>
-                        <th ondrop="dropSearch(event, this)" ondragover="allowDrop(event)">Approval Level</th>
-                        <th ondrop="dropSearch(event, this)" ondragover="allowDrop(event)">Date</th>
+                        <th  class="col-min"><?= __e('logi.purchase_orders.po') ?></th>
+                        <th  class="col-min"><?= __e('logi.purchase_orders.vendor') ?></th>
+                        <th  class="col-min"><?= __e('logi.purchase_orders.total_amount') ?></th>
+                        <th  class="col-min"><?= __e('logi.purchase_orders.status') ?></th>
+                        <th  class="col-min"><?= __e('logi.purchase_orders.approval_level') ?></th>
+                        <th  class="col-min"><?= __e('logi.purchase_orders.date') ?></th>
                     </tr>
+                <tr class="filter-row">
+                    <th><input type="text" class="col-filter" data-col="0" placeholder="<?= __e('logi.purchase_orders.filter') ?>" data-cn="<?= WCC_CN ?>" data-on-keyup="filterTable()" data-css="width:100%; box-sizing:border-box; padding:4px; border-radius:4px; border:1px solid var(--panel-border); background:rgba(0,0,0,0.1); color:var(--text-primary);"></th>
+                    <th><input type="text" class="col-filter" data-col="1" placeholder="<?= __e('logi.purchase_orders.filter') ?>" data-cn="<?= WCC_CN ?>" data-on-keyup="filterTable()" data-css="width:100%; box-sizing:border-box; padding:4px; border-radius:4px; border:1px solid var(--panel-border); background:rgba(0,0,0,0.1); color:var(--text-primary);"></th>
+                    <th><input type="text" class="col-filter" data-col="2" placeholder="<?= __e('logi.purchase_orders.filter') ?>" data-cn="<?= WCC_CN ?>" data-on-keyup="filterTable()" data-css="width:100%; box-sizing:border-box; padding:4px; border-radius:4px; border:1px solid var(--panel-border); background:rgba(0,0,0,0.1); color:var(--text-primary);"></th>
+                    <th><input type="text" class="col-filter" data-col="3" placeholder="<?= __e('logi.purchase_orders.filter') ?>" data-cn="<?= WCC_CN ?>" data-on-keyup="filterTable()" data-css="width:100%; box-sizing:border-box; padding:4px; border-radius:4px; border:1px solid var(--panel-border); background:rgba(0,0,0,0.1); color:var(--text-primary);"></th>
+                    <th><input type="text" class="col-filter" data-col="4" placeholder="<?= __e('logi.purchase_orders.filter') ?>" data-cn="<?= WCC_CN ?>" data-on-keyup="filterTable()" data-css="width:100%; box-sizing:border-box; padding:4px; border-radius:4px; border:1px solid var(--panel-border); background:rgba(0,0,0,0.1); color:var(--text-primary);"></th>
+                    <th><input type="text" class="col-filter" data-col="5" placeholder="<?= __e('logi.purchase_orders.filter') ?>" data-cn="<?= WCC_CN ?>" data-on-keyup="filterTable()" data-css="width:100%; box-sizing:border-box; padding:4px; border-radius:4px; border:1px solid var(--panel-border); background:rgba(0,0,0,0.1); color:var(--text-primary);"></th>
+                </tr>
                 </thead>
                 <tbody>
             <?php
@@ -489,40 +587,46 @@ require_once __DIR__ . '/../inc/head.php';
                     'Cancelled' => 'background: linear-gradient(135deg, #dc2626, #b91c1c); color: #fecaca;'
                 ];
                 $badgeStyle = $badgeColors[$i['status']] ?? 'background: rgba(255,255,255,0.1); color: #fff;';
+                /* OP-47: the total in the order's transaction currency, its plant-currency amount and whether
+                   the amounts are binding yet; an order stored before 0067 with mixed lines says so */
+                $mv = wcc_po_money_view($i, $po_details[$i['po_id']] ?? []);
             ?>
-                <tr class="parent-row" onclick="toggleAccordion(<?= $i['po_id'] ?>, this)">
-                    <td><span class="row-arrow"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg></span><strong><?= htmlspecialchars($i['po_number']) ?></strong></td>
-                    <td><?= htmlspecialchars($i['vendor_name'] ?? 'Unknown') ?></td>
-                    <td style="font-family: monospace; font-size: 1.1em; color: var(--text-accent);">$<?= number_format($i['total_amount'], 2) ?></td>
-                    <td><span class="status-badge" style="<?= $badgeStyle ?>"><?= htmlspecialchars($i['status']) ?></span></td>
-                    <td><span style="color:var(--text-secondary);"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14" style="vertical-align:middle; margin-right:4px;"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path></svg><?= htmlspecialchars($i['approval_level']) ?></span></td>
-                    <td style="color:var(--text-secondary);"><?= date('M j, Y', strtotime($i['created_at'])) ?></td>
+                <tr class="parent-row" data-cn="<?= WCC_CN ?>" data-on-click="toggleAccordion(<?= $i['po_id'] ?>, this)">
+                    <td><span class="row-arrow"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg></span><strong><?= htmlspecialchars((string)$i['po_number']) ?></strong></td>
+                    <td><?= htmlspecialchars($i['vendor_name'] ?? __('common.unknown')) ?></td>
+                    <td class="fx-total-cell" data-fx-state="<?= htmlspecialchars((string)$mv['state']) ?>" data-fx-txn="<?= htmlspecialchars((string)$mv['txn']) ?>"><span class="fx-total" data-cn="<?= WCC_CN ?>" data-css="font-family: monospace; font-size: 1.1em; color: var(--text-accent);"><?= htmlspecialchars((string)$mv['total']) ?></span>
+                        <?php if ($mv['plant'] !== null): ?><br><span class="fx-plant" data-cn="<?= WCC_CN ?>" data-css="font-family: monospace; font-size: 0.85em; color: var(--text-secondary);"><?= htmlspecialchars((string)$mv['plant']) ?></span><?php endif; ?>
+                        <?php if ($mv['state'] !== 'fixed'): ?><br><span class="pcm-chip <?= $mv['chip_class'] ?>"><?= htmlspecialchars((string)$mv['chip']) ?></span><?php endif; ?></td>
+                    <td><span class="status-badge" data-cn="<?= WCC_CN ?>" data-css="<?= htmlspecialchars((string)($badgeStyle), ENT_QUOTES, 'UTF-8') ?>"><?= htmlspecialchars(__enum('po.status', $i['status'])) ?></span></td>
+                    <td><span data-cn="<?= WCC_CN ?>" data-css="color:var(--text-secondary);"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14" data-cn="<?= WCC_CN ?>" data-css="vertical-align:middle; margin-right:4px;"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path></svg><?= htmlspecialchars(__enum('po.approval', $i['approval_level'])) ?></span></td>
+                    <td data-cn="<?= WCC_CN ?>" data-css="color:var(--text-secondary);"><?= wcc_date('M j, Y', strtotime((string)$i['created_at'])) ?></td>
                 </tr>
-                <tr class="child-row" id="details-<?= $i['po_id'] ?>">
-                    <td colspan="12" style="padding:0;">
+                <tr class="child-row" id="details-<?= htmlspecialchars((string)($i['po_id']), ENT_QUOTES, 'UTF-8') ?>">
+                    <td colspan="12" data-cn="<?= WCC_CN ?>" data-css="padding:0;">
                         <div class="child-content">
-                            <div class="grid-4" style="margin-bottom: 20px;">
-                                <div style="grid-column: span 4; margin-bottom: 5px;">
+                            <div class="grid-4" data-cn="<?= WCC_CN ?>" data-css="margin-bottom: 20px;">
+                                <div data-cn="<?= WCC_CN ?>" data-css="grid-column: span 4; margin-bottom: 5px;">
                                     <?php
-                                    render_tracking_stepper($i['status'], $can_approve, $i['po_id'], $i['username'] ?? 'System', $can_fulfill);
+                                    render_tracking_stepper($i['status'], $can_approve, $i['po_id'], $i['username'] ?? __('logi.purchase_orders.system_user'), $can_fulfill);
                                     ?>
                                 </div>
-                                <div class="detail-card" style="grid-column: span 3;">
-                                    <h4>Line Items</h4>
+                                <div class="detail-card" data-cn="<?= WCC_CN ?>" data-css="grid-column: span 3;">
+                                    <h4><?= __e('logi.purchase_orders.line_items') ?></h4>
                                     <form method="POST">
                                         <input type="hidden" name="csrf" value="<?= htmlspecialchars(wcc_csrf_token(), ENT_QUOTES, 'UTF-8') ?>">
-                                        <input type="hidden" name="action_po_id" value="<?= $i['po_id'] ?>">
+                                        <input type="hidden" name="action_po_id" value="<?= htmlspecialchars((string)($i['po_id']), ENT_QUOTES, 'UTF-8') ?>">
                                         <table class="items-table">
                                             <thead>
                                                 <tr>
-                                                    <th>Part SKU</th>
-                                                    <th>Description</th>
-                                                    <th>Qty Ordered</th>
-                                                    <th>Qty Rcvd</th>
-                                                    <th>Unit Price</th>
-                                                    <th>Status</th>
+                                                    <th><?= __e('logi.purchase_orders.part_sku') ?></th>
+                                                    <th><?= __e('logi.purchase_orders.description') ?></th>
+                                                    <th><?= __e('logi.purchase_orders.qty_ordered') ?></th>
+                                                    <th><?= __e('logi.purchase_orders.qty_rcvd') ?></th>
+                                                    <th><?= __e('logi.purchase_orders.unit_price') ?></th>
+                                                    <th><?= __e('logi.fx.line_total_txn', ['code' => $mv['txn'] ?? '']) ?></th>
+                                                    <th><?= __e('logi.purchase_orders.status') ?></th>
                                                     <?php if(in_array($i['status'], ['In Transit', 'Partially Received']) && $can_fulfill): ?>
-                                                        <th>Receive Qty</th>
+                                                        <th><?= __e('logi.purchase_orders.receive_qty') ?></th>
                                                     <?php endif; ?>
                                                 </tr>
                                             </thead>
@@ -530,16 +634,18 @@ require_once __DIR__ . '/../inc/head.php';
                                                 <?php if(isset($po_details[$i['po_id']])): ?>
                                                     <?php foreach($po_details[$i['po_id']] as $itm): ?>
                                                     <tr>
-                                                        <td><?= htmlspecialchars($itm['internal_code'] ?? 'N/A') ?></td>
-                                                        <td><?= htmlspecialchars($itm['part_name'] ?? 'Unknown Part') ?></td>
-                                                        <td><?= htmlspecialchars($itm['ordered_qty']) ?></td>
-                                                        <td><?= htmlspecialchars($itm['received_qty']) ?></td>
-                                                        <td>$<?= number_format($itm['unit_price'], 2) ?></td>
-                                                        <td><?= htmlspecialchars($itm['status']) ?></td>
+                                                        <td><?= htmlspecialchars($itm['internal_code'] ?? __('common.na')) ?></td>
+                                                        <td><?= htmlspecialchars($itm['part_name'] ?? __('logi.purchase_orders.unknown_part')) ?></td>
+                                                        <td><?= htmlspecialchars((string)$itm['ordered_qty']) ?></td>
+                                                        <td><?= htmlspecialchars((string)$itm['received_qty']) ?></td>
+                                                        <td><?= number_format((float)$itm['unit_price'], 2) ?> <?= htmlspecialchars((string)($itm['currency'] ?? 'USD')) ?></td>
+                                                        <td class="fx-line-total"><?= htmlspecialchars($itm['line_total_txn'] !== null ? wcc_fx_money((float)$itm['line_total_txn'], $mv['txn']) : ($mv['txn'] !== null ? __('logi.fx.rate_missing_short') : '—')) ?>
+                                                            <?php if ($itm['fx_rate_to_txn'] !== null && (float)$itm['fx_rate_to_txn'] !== 1.0): ?><br><span data-cn="<?= WCC_CN ?>" data-css="font-size:0.8em; color:var(--text-secondary);"><?= __e('logi.fx.line_rate', ['from' => (string)$itm['currency'], 'rate' => wcc_fx_rate_label((float)$itm['fx_rate_to_txn']), 'to' => (string)$mv['txn']]) ?></span><?php endif; ?></td>
+                                                        <td><?= htmlspecialchars(__enum('po.item_status', (string)$itm['status'])) ?><?php if ((int)($itm['not_received_qty'] ?? 0) > 0): ?><br><small><?= __e('po.short.line_not_received', ['n' => (int)$itm['not_received_qty']]) ?></small><?php endif; ?></td>
                                                         <?php if(in_array($i['status'], ['In Transit', 'Partially Received']) && $can_fulfill): ?>
                                                             <td>
                                                                 <?php if($itm['status'] !== 'Received'): ?>
-                                                                    <input type="number" name="receive_qty[<?= $itm['po_item_id'] ?>]" min="0" max="<?= $itm['ordered_qty'] - $itm['received_qty'] ?>" value="0" style="width:60px; padding: 4px;">
+                                                                    <input type="number" name="receive_qty[<?= htmlspecialchars((string)($itm['po_item_id']), ENT_QUOTES, 'UTF-8') ?>]" min="0" max="<?= $itm['ordered_qty'] - $itm['received_qty'] ?>" value="0" data-cn="<?= WCC_CN ?>" data-css="width:60px; padding: 4px;">
                                                                 <?php else: ?>
                                                                     -
                                                                 <?php endif; ?>
@@ -548,84 +654,117 @@ require_once __DIR__ . '/../inc/head.php';
                                                     </tr>
                                                     <?php endforeach; ?>
                                                 <?php else: ?>
-                                                    <tr><td colspan="7">No line items attached.</td></tr>
+                                                    <tr><td colspan="8"><?= __e('logi.purchase_orders.no_line_items_attached') ?></td></tr>
                                                 <?php endif; ?>
                                             </tbody>
                                         </table>
                                         <?php if(in_array($i['status'], ['In Transit', 'Partially Received']) && $can_fulfill): ?>
-                                            <button type="submit" name="process_receipt" value="1" class="action-btn receive" style="margin-top: 10px; float:right;">📦 Process Receipt</button>
-                                            <div style="clear:both;"></div>
+                                            <button type="submit" name="process_receipt" value="1" class="action-btn receive" data-cn="<?= WCC_CN ?>" data-css="margin-top: 10px; float:right;">📦 <?= __e('logi.purchase_orders.process_receipt') ?></button>
+                                            <div data-cn="<?= WCC_CN ?>" data-css="clear:both;"></div>
                                         <?php endif; ?>
                                     </form>
                                 </div>
+                                <?php /* OP-47: the order's currency - what it is priced in, what that is in the plant currency,
+                                         with which rate of which day, and whether that is binding yet */ ?>
+                                <div class="detail-card fx-card" data-po-id="<?= (int)$i['po_id'] ?>">
+                                    <h4><?= __e('logi.fx.card_title') ?></h4>
+                                    <div data-cn="<?= WCC_CN ?>" data-css="display:flex; flex-direction:column; gap:6px; font-size:0.9em;">
+                                        <div><span class="pcm-chip <?= $mv['chip_class'] ?>"><?= htmlspecialchars((string)$mv['chip']) ?></span></div>
+                                        <div><strong><?= __e('logi.fx.txn_currency') ?>:</strong> <?= htmlspecialchars($mv['txn'] ?? __('logi.fx.none_legacy')) ?></div>
+                                        <div><strong><?= __e('logi.fx.total') ?>:</strong> <span data-cn="<?= WCC_CN ?>" data-css="font-family:monospace;"><?= htmlspecialchars((string)$mv['total']) ?></span></div>
+                                        <?php if ($i['total_plant'] !== null): ?>
+                                        <div><strong><?= __e('logi.fx.total_plant') ?>:</strong> <span class="fx-total-plant" data-cn="<?= WCC_CN ?>" data-css="font-family:monospace;"><?= htmlspecialchars(wcc_fx_money((float)$i['total_plant'], (string)$i['plant_currency'])) ?></span></div>
+                                        <?php elseif ($mv['plant'] !== null): ?>
+                                        <div><strong><?= __e('logi.fx.total_plant') ?>:</strong> <?= htmlspecialchars((string)$mv['plant']) ?></div>
+                                        <?php endif; ?>
+                                        <?php if ($i['fx_rate_to_plant'] !== null && (string)$i['transaction_currency'] !== (string)$i['plant_currency']): ?>
+                                        <div><strong><?= __e('logi.fx.rate') ?>:</strong> <?= __e('logi.fx.line_rate', ['from' => (string)$i['transaction_currency'], 'rate' => wcc_fx_rate_label((float)$i['fx_rate_to_plant']), 'to' => (string)$i['plant_currency']]) ?></div>
+                                        <?php endif; ?>
+                                        <?php if ($mv['rates'] !== null): ?><div data-cn="<?= WCC_CN ?>" data-css="color:var(--text-secondary);"><?= htmlspecialchars((string)$mv['rates']) ?></div><?php endif; ?>
+                                        <?php if (!empty($i['fx_note'])): ?><div data-cn="<?= WCC_CN ?>" data-css="color:var(--text-secondary); font-size:0.9em;"><?= htmlspecialchars((string)$i['fx_note']) ?></div><?php endif; ?>
+                                        <?php if ($can_approve && in_array($i['status'], ['Draft', 'Pending Approval'], true) && $mv['state'] !== 'fixed'): ?>
+                                        <form method="POST" class="fx-currency-form" data-cn="<?= WCC_CN ?>" data-css="display:flex; gap:6px; align-items:flex-end; margin-top:6px; flex-wrap:wrap;">
+                                            <input type="hidden" name="csrf" value="<?= htmlspecialchars(wcc_csrf_token(), ENT_QUOTES, 'UTF-8') ?>">
+                                            <input type="hidden" name="set_currency_po_id" value="<?= (int)$i['po_id'] ?>">
+                                            <label data-cn="<?= WCC_CN ?>" data-css="font-size:0.85em; color:var(--text-secondary);"><?= __e('logi.fx.change_currency') ?>
+                                                <select name="transaction_currency" data-cn="<?= WCC_CN ?>" data-css="display:block; padding:4px;">
+                                                    <?php foreach ($fxChoices as $fxCode): ?>
+                                                    <option value="<?= htmlspecialchars($fxCode) ?>"<?= $fxCode === $mv['txn'] ? ' selected' : '' ?>><?= htmlspecialchars($fxCode) ?></option>
+                                                    <?php endforeach; ?>
+                                                </select></label>
+                                            <button type="submit" class="pill-btn pill-info pill-sm"><?= __e('logi.fx.change_currency_btn') ?></button>
+                                        </form>
+                                        <?php endif; ?>
+                                    </div>
+                                </div>
                             </div>
                             
-                            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 15px; margin-bottom: 20px;">
+                            <div data-cn="<?= WCC_CN ?>" data-css="display: grid; grid-template-columns: 1fr 1fr; gap: 15px; margin-bottom: 20px;">
                                 <div class="detail-card">
-                                    <h4>Lifecycle Audit Trail (IATF Compliant)</h4>
-                                    <ul style="list-style: none; padding: 0; font-size: 0.9em; margin: 0 0 12px; max-height: 180px; overflow-y: auto;">
+                                    <h4><?= __e('logi.purchase_orders.lifecycle_audit_trail_iatf_compliant') ?></h4>
+                                    <ul data-cn="<?= WCC_CN ?>" data-css="list-style: none; padding: 0; font-size: 0.9em; margin: 0 0 12px; max-height: 180px; overflow-y: auto;">
                                         <?php if(isset($po_logs[$i['po_id']])): ?>
                                             <?php foreach($po_logs[$i['po_id']] as $log): ?>
-                                                <li style="border-bottom: 1px solid rgba(255,255,255,0.1); padding: 6px 0;">
+                                                <li data-cn="<?= WCC_CN ?>" data-css="border-bottom: 1px solid rgba(255,255,255,0.1); padding: 6px 0;">
                                                     <div>
-                                                        <span style="color:var(--text-secondary);">[<?= $log['created_at'] ?>]</span>
-                                                        <strong><?= htmlspecialchars($log['username'] ?? 'System') ?></strong>:
+                                                        <span data-cn="<?= WCC_CN ?>" data-css="color:var(--text-secondary);">[<?= htmlspecialchars((string)($log['created_at']), ENT_QUOTES, 'UTF-8') ?>]</span>
+                                                        <strong><?= htmlspecialchars($log['username'] ?? __('logi.purchase_orders.system_user')) ?></strong>:
                                                         <?php if(($log['action_type'] ?? '') === 'Comment'): ?>
-                                                            <span style="color:var(--warning);">💬 Comment</span>
+                                                            <span data-cn="<?= WCC_CN ?>" data-css="color:var(--warning);">💬 <?= __e('logi.purchase_orders.comment_label') ?></span>
                                                         <?php else: ?>
-                                                            <?= htmlspecialchars($log['action_type']) ?>
+                                                            <?= htmlspecialchars(__enum('po.action', (string)$log['action_type'])) ?>
                                                         <?php endif; ?>
                                                         <?php if($log['status_to']): ?>
-                                                            <span style="color:var(--text-accent);">(&rarr; <?= htmlspecialchars($log['status_to']) ?>)</span>
+                                                            <span data-cn="<?= WCC_CN ?>" data-css="color:var(--text-accent);">(&rarr; <?= htmlspecialchars(__enum('po.status', (string)$log['status_to'])) ?>)</span>
                                                         <?php endif; ?>
                                                     </div>
                                                     <?php if(!empty($log['note'])): ?>
-                                                        <div style="margin-top:3px; padding:6px 10px; background:rgba(255,255,255,0.04); border-left:3px solid var(--text-accent); border-radius:4px; color:var(--text-primary); font-size:0.95em; white-space:pre-wrap;"><?= htmlspecialchars($log['note']) ?></div>
+                                                        <div data-cn="<?= WCC_CN ?>" data-css="margin-top:3px; padding:6px 10px; background:rgba(255,255,255,0.04); border-left:3px solid var(--text-accent); border-radius:4px; color:var(--text-primary); font-size:0.95em; white-space:pre-wrap;"><?= htmlspecialchars((string)$log['note']) ?></div>
                                                     <?php endif; ?>
                                                 </li>
                                             <?php endforeach; ?>
                                         <?php else: ?>
-                                            <li>No audit logs found.</li>
+                                            <li><?= __e('logi.purchase_orders.no_audit_logs_found') ?></li>
                                         <?php endif; ?>
                                     </ul>
                                     <?php if(!in_array($i['status'], ['Closed', 'Cancelled'])): ?>
-                                    <form method="POST" style="display:flex; gap:8px; align-items:flex-end;">
+                                    <form method="POST" data-cn="<?= WCC_CN ?>" data-css="display:flex; gap:8px; align-items:flex-end;">
                                         <input type="hidden" name="csrf" value="<?= htmlspecialchars(wcc_csrf_token(), ENT_QUOTES, 'UTF-8') ?>">
                                         <input type="hidden" name="action" value="add_po_comment">
-                                        <input type="hidden" name="comment_po_id" value="<?= $i['po_id'] ?>">
-                                        <div style="flex:1;">
-                                            <label style="font-size:0.8em; color:var(--text-secondary);">Add a note to this step</label>
-                                            <input type="text" name="comment_note" required placeholder="e.g. Vendor confirmed dispatch, tracking #..." style="width:100%; padding:8px; border-radius:6px; background:var(--input-bg); border:1px solid var(--input-border); color:var(--input-text); box-sizing:border-box;">
+                                        <input type="hidden" name="comment_po_id" value="<?= htmlspecialchars((string)($i['po_id']), ENT_QUOTES, 'UTF-8') ?>">
+                                        <div data-cn="<?= WCC_CN ?>" data-css="flex:1;">
+                                            <label data-cn="<?= WCC_CN ?>" data-css="font-size:0.8em; color:var(--text-secondary);"><?= __e('logi.purchase_orders.add_note') ?></label>
+                                            <input type="text" name="comment_note" required placeholder="<?= __e('logi.purchase_orders.e_g_vendor_confirmed_dispatch') ?>" data-cn="<?= WCC_CN ?>" data-css="width:100%; padding:8px; border-radius:6px; background:var(--input-bg); border:1px solid var(--input-border); color:var(--input-text); box-sizing:border-box;">
                                         </div>
-                                        <button type="submit" class="pill-btn pill-info pill-sm" style="white-space:nowrap;">💬 Post</button>
+                                        <button type="submit" class="pill-btn pill-info pill-sm" data-cn="<?= WCC_CN ?>" data-css="white-space:nowrap;">💬 <?= __e('logi.purchase_orders.post') ?></button>
                                     </form>
                                     <?php endif; ?>
                                 </div>
 
                                 <div class="detail-card">
-                                    <h4>Documents</h4>
-                                    <div style="display:flex; flex-direction:column; gap:10px;">
-                                        <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; padding:8px 10px; background:rgba(255,255,255,0.03); border-radius:8px;">
-                                            <span style="color:var(--text-primary);">📄 Purchase Requisition</span>
-                                            <button type="button" class="pill-btn pill-info pill-sm" onclick="openDoc('/_logi/pr_document.php?po_id=<?= $i['po_id'] ?>&type=pr')">View / Print</button>
+                                    <h4><?= __e('logi.purchase_orders.documents') ?></h4>
+                                    <div data-cn="<?= WCC_CN ?>" data-css="display:flex; flex-direction:column; gap:10px;">
+                                        <div data-cn="<?= WCC_CN ?>" data-css="display:flex; align-items:center; justify-content:space-between; gap:10px; padding:8px 10px; background:rgba(255,255,255,0.03); border-radius:8px;">
+                                            <span data-cn="<?= WCC_CN ?>" data-css="color:var(--text-primary);">📄 <?= __e('logi.purchase_orders.doc_requisition') ?></span>
+                                            <button type="button" class="pill-btn pill-info pill-sm" data-cn="<?= WCC_CN ?>" data-on-click="openDoc('/_logi/pr_document.php?po_id=<?= htmlspecialchars((string)($i['po_id']), ENT_QUOTES, 'UTF-8') ?>&type=pr')"><?= __e('logi.purchase_orders.view_print') ?></button>
                                         </div>
-                                        <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; padding:8px 10px; background:rgba(255,255,255,0.03); border-radius:8px;">
-                                            <span style="color:var(--text-primary);">🧾 Supplier Invoice</span>
+                                        <div data-cn="<?= WCC_CN ?>" data-css="display:flex; align-items:center; justify-content:space-between; gap:10px; padding:8px 10px; background:rgba(255,255,255,0.03); border-radius:8px;">
+                                            <span data-cn="<?= WCC_CN ?>" data-css="color:var(--text-primary);">🧾 <?= __e('logi.purchase_orders.doc_invoice') ?></span>
                                             <?php if(isset($po_docs[$i['po_id']]['invoice'])): ?>
-                                                <button type="button" class="pill-btn pill-info pill-sm" onclick="openDoc('<?= htmlspecialchars($po_docs[$i['po_id']]['invoice']['file_path']) ?>')" title="<?= htmlspecialchars($po_docs[$i['po_id']]['invoice']['original_name'] ?? '') ?>">View Invoice</button>
+                                                <button type="button" class="pill-btn pill-info pill-sm" data-cn="<?= WCC_CN ?>" data-on-click="openDoc('/_logi/po_invoice.php?po_id=<?= (int)$i['po_id'] ?>')" title="<?= htmlspecialchars($po_docs[$i['po_id']]['invoice']['original_name'] ?? '') ?>"><?= __e('logi.purchase_orders.view_invoice') ?></button>
                                             <?php else: ?>
-                                                <span style="color:var(--text-muted); font-size:0.85em;">Not attached</span>
+                                                <span data-cn="<?= WCC_CN ?>" data-css="color:var(--text-muted); font-size:0.85em;"><?= __e('logi.purchase_orders.not_attached') ?></span>
                                             <?php endif; ?>
                                         </div>
                                         <?php if(in_array($i['status'], ['Shipped','In Transit','Partially Received','Fully Received','Closed'])): ?>
-                                        <form method="POST" enctype="multipart/form-data" style="display:flex; gap:8px; align-items:center; margin-top:4px;">
+                                        <form method="POST" enctype="multipart/form-data" data-cn="<?= WCC_CN ?>" data-css="display:flex; gap:8px; align-items:center; margin-top:4px;">
                                             <input type="hidden" name="csrf" value="<?= htmlspecialchars(wcc_csrf_token(), ENT_QUOTES, 'UTF-8') ?>">
                                             <input type="hidden" name="action" value="upload_invoice">
-                                            <input type="hidden" name="invoice_po_id" value="<?= $i['po_id'] ?>">
-                                            <input type="file" name="invoice_file" accept=".pdf,.png,.jpg,.jpeg,.webp" required style="flex:1; font-size:0.82em; color:var(--text-secondary);">
-                                            <button type="submit" class="pill-btn pill-success pill-sm">⬆ Upload</button>
+                                            <input type="hidden" name="invoice_po_id" value="<?= htmlspecialchars((string)($i['po_id']), ENT_QUOTES, 'UTF-8') ?>">
+                                            <input type="file" name="invoice_file" accept=".pdf,.png,.jpg,.jpeg,.webp" required data-cn="<?= WCC_CN ?>" data-css="flex:1; font-size:0.82em; color:var(--text-secondary);">
+                                            <button type="submit" class="pill-btn pill-success pill-sm">⬆ <?= __e('logi.purchase_orders.upload') ?></button>
                                         </form>
-                                        <span style="color:var(--text-muted); font-size:0.78em;">Attach the supplier invoice (PDF or image) once the shipment is in motion.</span>
+                                        <span data-cn="<?= WCC_CN ?>" data-css="color:var(--text-muted); font-size:0.78em;"><?= __e('logi.purchase_orders.attach_hint') ?></span>
                                         <?php endif; ?>
                                     </div>
                                 </div>
@@ -637,54 +776,61 @@ require_once __DIR__ . '/../inc/head.php';
                 </tbody>
             </table>
         </div>
-    </div>
+    </main>
     
     <?php if (can('approve_purchase_orders')): ?>
     <!-- Approval workflow settings — approvers only (matching server-side gate) -->
     <div class="wcc-modal" id="workflowModal" role="dialog" aria-modal="true" aria-labelledby="workflowModalTitle">
         <div class="wcc-modal-content wcc-modal-md">
             <div class="wcc-modal-header">
-                <h3 id="workflowModalTitle">🛒 Approval Workflow</h3>
-                <button type="button" class="wcc-close-btn" onclick="closeWccModal('workflowModal')" aria-label="Close">✕</button>
+                <h3 id="workflowModalTitle">🛒 <?= __e('logi.purchase_orders.approval_workflow') ?></h3>
+                <button type="button" class="wcc-close-btn" data-cn="<?= WCC_CN ?>" data-on-click="closeWccModal('workflowModal')" aria-label="<?= __e('logi.purchase_orders.close') ?>">✕</button>
             </div>
             <form method="POST">
                 <input type="hidden" name="csrf" value="<?= htmlspecialchars(wcc_csrf_token(), ENT_QUOTES, 'UTF-8') ?>">
                 <input type="hidden" name="action" value="save_procurement">
 
                 <?php $proc_on = ($proc_settings['procurement_workflow_enabled'] ?? '1') === '1'; ?>
-                <label style="display:flex; align-items:center; gap:14px; cursor:pointer;">
-                    <input type="checkbox" name="procurement_workflow_enabled" value="1" <?= $proc_on ? 'checked' : '' ?> style="width:20px; height:20px; accent-color: var(--text-accent); cursor:pointer; flex-shrink:0;">
+                <label data-cn="<?= WCC_CN ?>" data-css="display:flex; align-items:center; gap:14px; cursor:pointer;">
+                    <input type="checkbox" name="procurement_workflow_enabled" value="1" <?= $proc_on ? 'checked' : '' ?> data-cn="<?= WCC_CN ?>" data-css="width:20px; height:20px; accent-color: var(--text-accent); cursor:pointer; flex-shrink:0;">
                     <span>
-                        <strong style="color:var(--text-primary);">Require approval before fulfilment</strong><br>
-                        <span style="color:var(--text-secondary); font-size:0.85em;">
-                            <strong>ON</strong>: a request needs cost sign-off, then a Storekeeper ships / receives / closes it.<br>
-                            <strong>OFF</strong>: every request is auto-approved on submit — straight to fulfilment, no bottleneck.
+                        <strong data-cn="<?= WCC_CN ?>" data-css="color:var(--text-primary);"><?= __e('logi.purchase_orders.require_approval') ?></strong><br>
+                        <span data-cn="<?= WCC_CN ?>" data-css="color:var(--text-secondary); font-size:0.85em;">
+                            <?= __('logi.purchase_orders.workflow_on_off') ?>
                         </span>
                     </span>
                 </label>
 
-                <div style="margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--panel-border);">
-                    <label style="color:var(--text-secondary); display:block; margin-bottom: 6px;">Auto-approve limit (only while the workflow is ON)</label>
-                    <div style="display:flex; align-items:center; gap:10px;">
-                        <span style="color:var(--text-secondary); font-size:1.1em;">$</span>
-                        <input type="number" name="po_auto_approve_limit" min="0" step="0.01" value="<?= htmlspecialchars($proc_settings['po_auto_approve_limit'] ?? '0') ?>" style="padding:10px; border-radius:6px; background:var(--input-bg); border:1px solid var(--input-border); color:var(--input-text); width: 160px; font-family: monospace;">
-                    </div>
-                    <p style="color:var(--text-secondary); font-size: 0.85em; margin-top: 6px;">
-                        Requests at or under this amount skip sign-off and go straight to fulfilment.
-                        <strong>0</strong> = every request needs sign-off.
+                <?php /* OP-47: the auto-approve limit is an amount in a currency, so it is set with the currencies
+                         (/_logi/currencies.php, manage_currencies); this dialog says what is in force */ ?>
+                <div class="fx-policy" data-cn="<?= WCC_CN ?>" data-css="margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--panel-border);">
+                    <label data-cn="<?= WCC_CN ?>" data-css="color:var(--text-secondary); display:block; margin-bottom: 6px;"><?= __e('logi.purchase_orders.auto_limit') ?></label>
+                    <p data-cn="<?= WCC_CN ?>" data-css="margin:0; font-family: monospace;">
+                        <?php if ($fxMode === 'currency'): ?>
+                            <?= __e('logi.fx.policy_currency', ['limits' => $fxLimits ? implode(', ', $fxLimits) : __('logi.fx.policy_none')]) ?>
+                        <?php else: ?>
+                            <?= __e('logi.fx.policy_plant', ['limit' => $fxLimit > 0 ? wcc_fx_money($fxLimit, $fxPlant) : __('logi.fx.policy_off')]) ?>
+                        <?php endif; ?>
+                    </p>
+                    <p data-cn="<?= WCC_CN ?>" data-css="color:var(--text-secondary); font-size: 0.85em; margin-top: 6px;">
+                        <?php if (can('manage_currencies')): ?>
+                            <a href="/_logi/currencies.php"><?= __e('logi.fx.policy_edit_link') ?></a>
+                        <?php else: ?>
+                            <?= __e('logi.fx.policy_who') ?>
+                        <?php endif; ?>
                     </p>
                 </div>
 
                 <div class="wcc-modal-footer">
-                    <button type="button" class="pill-btn" onclick="closeWccModal('workflowModal')">Cancel</button>
-                    <button type="submit" class="pill-btn pill-success">💾 Save Workflow</button>
+                    <button type="button" class="pill-btn" data-cn="<?= WCC_CN ?>" data-on-click="closeWccModal('workflowModal')"><?= __e('common.cancel_action') ?></button>
+                    <button type="submit" class="pill-btn pill-success">💾 <?= __e('logi.purchase_orders.save_workflow') ?></button>
                 </div>
             </form>
         </div>
     </div>
     <?php endif; ?>
 
-    <script>
+    <script nonce="<?= WCC_CN ?>">
     function openDoc(url) {
         window.open(url, 'WccDoc', 'width=920,height=840,menubar=no,toolbar=no');
     }
@@ -692,9 +838,13 @@ require_once __DIR__ . '/../inc/head.php';
         openDoc('/_logi/pr_document.php?po_id=' + poId + '&type=pr');
     }
     <?php if (isset($_GET['msg']) && $_GET['msg'] === 'workflow_saved'): ?>
-    document.addEventListener('DOMContentLoaded', () => { if (typeof showToast === 'function') showToast('Approval workflow settings saved.', 'success'); });
+    document.addEventListener('DOMContentLoaded', () => { if (typeof showToast === 'function') showToast(<?= __js('logi.purchase_orders.workflow_saved') ?>, 'success'); });
+    <?php endif; ?>
+    <?php if (($_GET['err'] ?? '') === 'receive_state'): /* was raised by the receipt handler and shown nowhere */ ?>
+    document.addEventListener('DOMContentLoaded', () => { if (typeof showToast === 'function') showToast(<?= __js('logi.purchase_orders.err_receive_state') ?>, 'error'); });
     <?php endif; ?>
     </script>
+<?= wcc_pager_script($pg, $totalItems) ?>
 </body>
 </html>
 

@@ -5,9 +5,63 @@
 #    etc. hand an attacker a full file inventory before they even try a login.
 Options -Indexes
 
+# Force HTTPS redirect
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+    RewriteCond %{HTTPS} off
+    RewriteRule ^(.*)$ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
+
+    # 1b. Found by nuclei 2026-09-16, all anonymous and reachable from the LAN:
+    #   /server-status  live request lines of every client, query strings included - which on
+    #                   this app carry CSRF tokens (?delete=...&csrf=...);
+    #   /server-info    the complete Apache configuration;
+    #   /.claude/...    a tool's settings directory. Section 3 below denies dotFILES, and
+    #                   FilesMatch sees only the last path segment, so a dot-DIRECTORY slipped
+    #                   through - the same miss this file has recorded before: deny the
+    #                   directory, not the filename.
+    # Those two handlers are defined in httpd.conf, which cannot be changed without an Apache
+    # restart from an elevated shell; refusing the URLs here works because both map into this
+    # document root, so this file is consulted first. .well-known stays reachable (ACME).
+    RewriteRule ^server-(status|info)(/|$) - [F,L]
+    RewriteRule (^|/)\.(?!well-known(/|$)) - [F,L]
+    # Folders that are no part of the web app or its package (_audit/release_manifest.php ships an allow-list): the
+    # build tools (node_modules), the Android platform tools (adb), the demo's deploy files (docker) and an old copy of
+    # the companion app's source (wcc_companion_app). All four served files until 2026-10-28 (.exe, .js, .kt, .properties).
+    RewriteRule ^(node_modules|adb|docker|wcc_companion_app)(/|$) - [F,L]
+    # TRACE echoes the request back, cookies included (cross-site tracing).
+    RewriteCond %{REQUEST_METHOD} ^TRACE$ [NC]
+    RewriteRule .* - [F,L]
+</IfModule>
+
 # 2. Never serve source/data/config files, whatever folder they sit in.
 #    schema.sql, migrations/*.sql and ai_agent.ini were all downloadable.
-<FilesMatch "\.(sql|md|ini|log|bak|old|dist|sh|bat|yml|yaml|lock|json5)$">
+# 2b. Secondary net only. An extension denylist covers the extensions someone
+#     thought of and serves everything else, so the primary fix for stray data is
+#     to keep it out of the webroot (see _audit/quarantine/webroot_data/).
+#     Added 2026-09-06 after a 400 KB ticket-export CSV, a full-webroot .zip and a
+#     TLS certificate were all found downloadable.
+<FilesMatch "\.(csv|xls|xlsx|zip|rar|7z|tar|gz|crt|pem|key|p12|pfx|jsx|sqlite|db)$">
+    Require all denied
+    <IfModule !mod_authz_core.c>
+        Deny from all
+    </IfModule>
+</FilesMatch>
+
+# 2c. ONE deliberate exception to the rule above: the CA root certificate.
+#     login.php offers it as "Download Security Certificate" so staff and companion-app
+#     devices can trust this server's TLS. A CA ROOT is public by design — it contains
+#     only the public key. The matching PRIVATE key lives in
+#     %LOCALAPPDATA%\mkcert\rootCA-key.pem and must never enter the webroot.
+#     The blanket .crt deny added in the 2026-09-06 audit broke this download; this
+#     restores it narrowly rather than by widening the rule. OB1.5.0 "Obsidian Vault".
+<Files "cert.crt">
+    Require all granted
+    <IfModule !mod_authz_core.c>
+        Allow from all
+    </IfModule>
+</Files>
+
+<FilesMatch "\.(sql|md|ini|log|bak|old|dist|sh|bat|yml|yaml|lock|json5|sha256)$">
     Require all denied
     <IfModule !mod_authz_core.c>
         Deny from all
@@ -38,7 +92,77 @@ Options -Indexes
     Header always set Permissions-Policy "geolocation=(), microphone=(), payment=()"
     # Strips the "PHP/8.x" version banner where PHP is run as a module.
     Header always unset X-Powered-By
+
+    # HSTS (G61). HTTPS is enforced by the redirect at the top of this file, but a redirect
+    # only helps AFTER the first plain-http request has already gone out over the plant LAN.
+    # HSTS makes the browser refuse to send that one. Set only on secure responses, because
+    # the header is meaningless - and ignored - over plain http.
+    # No includeSubDomains and no preload: this is an intranet host, and both are hard to
+    # walk back if a sibling name turns out to need plain http.
+    Header always set Strict-Transport-Security "max-age=15552000" "expr=%{HTTPS} == 'on'"
+
+    # CSP, ENFORCING (G61). It went out report-only first and stayed there until it had been
+    # MEASURED: _audit/run_csp.php loads 76 real pages in a browser, listens for
+    # securitypolicyviolation, and reported zero. Enforcing a policy nobody has measured is
+    # how a site goes dark; this is the same policy that was proven to block nothing.
+    #
+    # THE STRICT POLICY (release check B3, 2026-09-28). Every inline handler, style attribute and
+    # script block was converted: handlers and styles run through js/wcc-csp.js from data-* attributes
+    # that carry the response's nonce, and inline <script>/<style> carry it too. So:
+    #   - a PHP response sends its OWN policy (inc/csp.php), naming that response's nonce. This line is
+    #     therefore NOT sent with PHP responses - a second policy would INTERSECT with the first, and
+    #     this one has no nonce, so it would block every nonced script on the page.
+    #   - everything else (static files) gets the policy below: no inline anything, no nonce needed.
+    #   - ppr-exports/.htaccess replaces it for the shift reports (documents: inline styles allowed).
+    # Measured by _audit/verify_headers.php: exactly one policy per response, counted line by line.
+    Header always set Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" "expr=%{REQUEST_FILENAME} !~ /\.php$/"
+    # A PHP response that sets NO policy of its own (a JSON API, the generated i18n script) gets the API one:
+    # nothing may load or frame it. setifempty (not "always") sees what PHP set, so a page's nonce policy is
+    # never joined by a second one - measured by _audit/verify_headers.php, exactly one per response.
+    # form-action and base-uri do not fall back to default-src, so they are named (ZAP passive, 2026-10-15).
+    Header setifempty Content-Security-Policy "default-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'" "expr=%{REQUEST_FILENAME} =~ /\.php$/"
+
+    # NOT the Server banner. It names the exact Apache and OpenSSL build on every response,
+    # and `Header always set Server` was tried here and MEASURED as having no effect - Apache
+    # writes that header after mod_headers runs. It needs `ServerTokens Prod` in httpd.conf,
+    # which is server-config only, so it lives there and takes effect on the next Apache
+    # restart. A directive that looks like protection and does nothing is worse than none.
 </IfModule>
 
 # 5. Don't advertise the exact Apache build in error pages.
 ServerSignature Off
+
+# 6. Scratch / test / one-shot migrate scripts must not run over HTTP.
+<FilesMatch "^(scratch_|temp_|test_|create_pto_tables\.php|add_columns\.php|add_equip_columns\.php|backfill_data\.php|fill_missing_actions\.php|analyze_mtta\.php|schema_dump\.php|sql_sandbox\.php|check_data\.php|check_tickets\.php|check_sig\.php|count_equip\.php|migrate_auth\.php|migrate_users\.php|migrate_cmms\.php|migrate_plant_equipment\.php|migrate_ticket_history\.php|cron_pto_replenish\.php)">
+    Require all denied
+    <IfModule !mod_authz_core.c>
+        Deny from all
+    </IfModule>
+</FilesMatch>
+<Files "statistics - Copy.php">
+    Require all denied
+    <IfModule !mod_authz_core.c>
+        Deny from all
+    </IfModule>
+</Files>
+
+# 7. Browser Caching for static assets
+<IfModule mod_expires.c>
+    ExpiresActive On
+    ExpiresByType text/css "access plus 1 year"
+    ExpiresByType application/javascript "access plus 1 year"
+    ExpiresByType image/png "access plus 1 year"
+    ExpiresByType image/jpeg "access plus 1 year"
+    ExpiresByType image/svg+xml "access plus 1 year"
+    ExpiresByType font/woff2 "access plus 1 year"
+</IfModule>
+<IfModule mod_headers.c>
+    <FilesMatch "\.(css|js|png|jpe?g|svg|woff2)$">
+        Header set Cache-Control "max-age=31536000, public"
+    </FilesMatch>
+</IfModule>
+
+# 8. Enable gzip compression
+<IfModule mod_deflate.c>
+    AddOutputFilterByType DEFLATE text/html text/plain text/xml text/css application/javascript application/json image/svg+xml
+</IfModule>

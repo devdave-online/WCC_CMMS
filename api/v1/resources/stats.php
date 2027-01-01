@@ -43,8 +43,9 @@ function handle_stats($method, $id, $input) {
             $stmt = $pdo->query("SELECT COUNT(*) as open_tickets FROM active_tickets WHERE status IN ('OPEN', 'PENDING')");
             $kpis['open_tickets'] = $stmt->fetchColumn();
 
-            $stmt = $pdo->query("SELECT COUNT(*) as overdue_wos FROM work_orders WHERE status IN ('Scheduled', 'In Progress') AND scheduled_date < CURDATE()");
-            $kpis['overdue_work_orders'] = $stmt->fetchColumn();
+            require_once __DIR__ . '/../../../inc/workorders.php';
+            $kpis['overdue_work_orders'] = wcc_wo_overdue_count($pdo);
+            $kpis['missed_work_orders'] = (int)$pdo->query("SELECT COUNT(*) FROM work_orders WHERE status = 'Missed'")->fetchColumn();   /* OP-97 */
 
             $stmt = $pdo->query("SELECT AVG(TIMESTAMPDIFF(HOUR, created_at, NOW())) as avg_open_hours FROM active_tickets WHERE status IN ('OPEN', 'PENDING')");
             $kpis['avg_ticket_open_hours'] = round($stmt->fetchColumn() ?? 0, 1);

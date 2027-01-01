@@ -40,7 +40,7 @@ function handle_vendors($method, $id, $input) {
 
         case 'POST':
             require_api_perm('manage_vendors');
-            if (empty($input['vendor_name'])) api_error('vendor_name is required');
+            if (empty($input['vendor_name'])) api_error('vendor_name is required', 422);
             // Column is vendor_address (not address)
             $stmt = $pdo->prepare("INSERT INTO vendors_suppliers (vendor_name, primary_contact_name, contact_email, contact_phone, vendor_address) VALUES (?, ?, ?, ?, ?)");
             $stmt->execute([
@@ -57,6 +57,10 @@ function handle_vendors($method, $id, $input) {
         case 'PATCH':
             require_api_perm('manage_vendors');
             if (!$id) api_error('Vendor ID required');
+            /* OP-84: an unknown vendor is a 404, not 'Vendor updated' */
+            $known = $pdo->prepare('SELECT 1 FROM vendors_suppliers WHERE vendor_id = ?');
+            $known->execute([(int)$id]);
+            if (!$known->fetchColumn()) api_error('Vendor not found', 404);
             $fields = [];
             $params = [];
             $allowed = ['vendor_name', 'primary_contact_name', 'contact_email', 'contact_phone', 'vendor_address', 'vendor_remarks', 'payment_terms', 'vendor_type', 'rating'];
@@ -83,8 +87,11 @@ function handle_vendors($method, $id, $input) {
         case 'DELETE':
             require_api_perm('manage_vendors');
             if (!$id) api_error('Vendor ID required');
-            $stmt = $pdo->prepare("DELETE FROM vendors_suppliers WHERE vendor_id = ?");
-            $stmt->execute([$id]);
+            /* the vendors page's delete (inc/vendor_rules.php): audited; 404 for no such vendor (it used to answer
+               "deleted"), 409 while it has purchase orders (as before, now with the reason) */
+            require_once __DIR__ . '/../../../inc/vendor_rules.php';
+            $del = wcc_vendor_delete($pdo, (int)$id, 'REST v1 DELETE');
+            if (!$del['ok']) api_error($del['message'], $del['code']);
             api_response(true, null, 'Vendor deleted');
             break;
 

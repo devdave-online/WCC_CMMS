@@ -5,7 +5,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.wcc_companion_app.data.local.entity.PendingMediaEntity
 import com.example.wcc_companion_app.data.remote.models.PartConsumptionDto
+import com.example.wcc_companion_app.data.remote.models.WoTick
 import com.example.wcc_companion_app.data.remote.models.WorkOrderDto
+import com.example.wcc_companion_app.data.repository.AuthRepository
 import com.example.wcc_companion_app.data.repository.EvidenceRepository
 import com.example.wcc_companion_app.data.repository.WorkOrderCycleRepository
 import com.example.wcc_companion_app.data.sync.SyncCoordinator
@@ -17,7 +19,9 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 @HiltViewModel
@@ -26,7 +30,15 @@ class WorkOrderViewModel @Inject constructor(
     private val syncCoordinator: SyncCoordinator,
     private val evidenceRepo: EvidenceRepository,
     private val syncScheduler: SyncScheduler,
+    private val authRepository: AuthRepository,
+    /** CA-103: ticks and notes kept on the phone until Complete */
+    val drafts: WorkOrderDraftStore,
 ) : ViewModel() {
+
+    /** CA-55: whose order it is decides who may complete it - the assignee or a supervisor (AccountRights). */
+    val granted: StateFlow<Set<String>?> = authRepository.granted
+
+    fun myUserId(): Int? = authRepository.getCachedUserId()
 
     /** Room-backed — survives off-plant / process death. */
     val workOrders: StateFlow<List<WorkOrderDto>> = workOrderRepo.liveWorkOrders.stateIn(
@@ -39,8 +51,8 @@ class WorkOrderViewModel @Inject constructor(
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
 
     init {
+        // CA-28: the boot sync pulls the work orders into Room (shown via liveWorkOrders) a frame later
         syncCoordinator.start()
-        loadWorkOrders()
     }
 
     fun loadWorkOrders() {
@@ -56,7 +68,7 @@ class WorkOrderViewModel @Inject constructor(
 
     fun startWorkOrder(
         woId: Int,
-        onComplete: (WorkOrderDto?) -> Unit = {},
+        onComplete: (WorkOrderDto?, String?) -> Unit = { _, _ -> },
         onError: (String) -> Unit = {}
     ) {
         viewModelScope.launch {
@@ -68,11 +80,21 @@ class WorkOrderViewModel @Inject constructor(
         woId: Int,
         notes: String,
         parts: List<PartConsumptionDto>,
-        onComplete: () -> Unit,
-        onError: (String) -> Unit = {}
+        ticks: List<WoTick>?,
+        fastReason: String?,
+        onComplete: (String?) -> Unit,
+        onError: (String, String?) -> Unit = { _, _ -> }
     ) {
         viewModelScope.launch {
-            workOrderRepo.completeWorkOrder(woId, notes, parts, onComplete, onError)
+            workOrderRepo.completeWorkOrder(woId, notes, parts, ticks, fastReason, onComplete, onError)
+        }
+    }
+
+    /** CA-104: a tick goes to the server (or its queue) even when the order is left right after the tap. */
+    fun sendTick(woId: Int, task: Int, completed: Boolean, at: Long, onResult: (WorkOrderCycleRepository.TickResult) -> Unit) {
+        viewModelScope.launch {
+            val result = withContext(NonCancellable) { workOrderRepo.sendTick(woId, task, completed, at) }
+            onResult(result)
         }
     }
 

@@ -8,9 +8,10 @@ This document is binding for any coding assistant modifying the WCC Companion Ap
 ## 0. Status before you edit
 Read in order:
 1. `AUTHORSHIP.md` (sole author Project owner)
-2. `PROJECT_STATUS_OB1.0.0.md` (what is shipped)
-3. This file
-4. `STYLING_DESIGN_STANDARDS.md` before UI chrome changes
+2. `PROJECT_STATUS_OB1.0.0.md` (what shipped in OB1.0.0)
+3. `CURRENT_STATE.md` (what changed since; it wins where they differ)
+4. This file
+5. `STYLING_DESIGN_STANDARDS.md` before UI chrome changes
 
 ## 1. Plant backend
 - Default: prefer **in-app** fixes.
@@ -20,7 +21,8 @@ Read in order:
 ## 2. Hybrid networking
 - `v1/resources/` uses API key / Basic.
 - Legacy PHP endpoints need `PHPSESSID` via OkHttp `CookieJar` + silent `/login.php`.
-- Do **not** remove CookieJar session bridging.
+- Do **not** remove CookieJar session bridging. Keep `MergingCookieJar`: a plain jar sends a stale PHPSESSID first.
+- HTTPS only. Do not re-allow cleartext or add a trust-all manager; a plant CA goes in `@raw/plant_ca`.
 - Plant offline ≠ “no internet”: respect `NetworkMonitor` plant probe / cellular offline.
 
 ## 3. Offline stack (do not regress)
@@ -36,7 +38,7 @@ Read in order:
 
 ## 5. Security / beta
 - Biometrics: **device-local only** (`DeviceBiometricLock` + prefs). No plant sync.
-- Open Beta identity: `OB1.0.0`, `com.wcc.companion`, version `1.0.0` / `10000`.
+- Open Beta identity: `OB1.5.0`, `com.wcc.companion`, version `1.5.0` / `10500` (since CA-13, 2026-10-21; it shares the web app's release number).
 - Do not log passwords or HTTP bodies in release.
 
 ## 6. Localization

@@ -11,57 +11,74 @@
  * The ID was also accepted from the request body when supplied, so a caller could
  * pick any identifier it liked, including one already in use.
  *
- * Format: TK-YYMMDD-NNN — a per-day sequence, zero padded to three digits and
- * growing beyond that if a day ever needs it. Compact, sorts chronologically,
- * readable over a radio ("tee-kay two-six-oh-seven-two-two dash fourteen"), and
- * identical to the format used for seeded history so the two are indistinguishable.
+ * Format: TK-YYMMDD-HHMMSS, the moment of the report. When that id is taken, wcc_insert_ticket() takes the next free second.
  */
 
-/** Next free sequential id for today. Not a reservation — see wcc_insert_ticket(). */
-function wcc_next_ticket_id(PDO $pdo, ?string $day = null): string
+/** The four priorities a ticket can carry - the register form's choices. Stored as typed (active_tickets.priority
+    is varchar): every writer checks against this list, or "urgent" and markup land in the column (2026-10-12). */
+const WCC_TICKET_PRIORITIES = ['critical', 'high', 'normal', 'low'];
+
+/** Next free identifier for today (Ticket). Not a reservation — see wcc_insert_ticket(). */
+function wcc_next_ticket_id(PDO $pdo, ?string $time = null): string
 {
-    $day    = $day ?: date('ymd');
-    $prefix = 'TK-' . $day . '-';
+    $time = $time ?: date('ymd-His');
+    return 'TK-' . $time;
+}
 
-    // Highest sequence already used today. CAST so '10' sorts above '9'.
-    $st = $pdo->prepare(
-        "SELECT MAX(CAST(SUBSTRING(ticket_id, ?) AS UNSIGNED))
-           FROM active_tickets
-          WHERE ticket_id LIKE ?"
-    );
-    $st->execute([strlen($prefix) + 1, $prefix . '%']);
-    $next = (int)$st->fetchColumn() + 1;
-
-    return $prefix . str_pad((string)$next, 3, '0', STR_PAD_LEFT);
+/** Display label for a numeric work_orders.wo_id (INT AUTO_INCREMENT). */
+function wcc_wo_label($woId): string
+{
+    $n = (int)$woId;
+    return $n > 0 ? ('WO-' . $n) : 'WO';
 }
 
 /**
- * Insert a ticket under a freshly generated id, retrying if another request wins
- * the race for the same sequence number.
- *
- * The MAX()+1 read and the INSERT are not atomic together, so two concurrent
- * registrations can compute the same next value. Rather than lock the table on
- * the hottest write path, we let the primary key arbitrate: the loser catches
- * the duplicate-key error and takes the next number. Converges in one extra
- * attempt under realistic contention.
+ * Insert a ticket under a freshly generated id. When another request has this second, the next one is tried at once: until
+ * 2027-01-01 this slept a second and gave up after three, so at a shift change people were told "Could not create ticket"
+ * (load test with 500 people). The id may so lie a few seconds ahead; the report's own time is stored beside it.
  *
  * @param callable $insert function(string $ticketId): void — performs the INSERT
  * @return string the id actually committed
  * @throws RuntimeException if it cannot settle within the attempt budget
  */
-function wcc_insert_ticket(PDO $pdo, callable $insert, int $attempts = 6): string
+function wcc_insert_ticket(PDO $pdo, callable $insert, int $attempts = 120): string
 {
+    $now = time();
     for ($i = 0; $i < $attempts; $i++) {
-        $id = wcc_next_ticket_id($pdo);
+        $id = wcc_next_ticket_id($pdo, date('ymd-His', $now + $i));
         try {
             $insert($id);
             return $id;
         } catch (PDOException $e) {
-            // 23000 = integrity constraint violation (duplicate key here).
-            if ($e->getCode() !== '23000') throw $e;
-            // Someone else took this number; brief jittered pause, then recompute.
-            usleep(mt_rand(1000, 8000));
+            /* SQLSTATE 23000 is the WHOLE integrity-constraint class: MySQL 1062 (duplicate
+               key) and 1452 (foreign key violation) both raise it, and active_tickets.equip_id
+               has an FK to equipment. Treating 23000 as "someone took this second" meant a
+               nonexistent equip_id was retried three times - it will not exist next second
+               either - and then threw a RuntimeException that neither caller catches: a
+               3-second stall answered with an empty HTTP 500. Discriminate on the DRIVER code.
+               Measured 2026-09-12; see _audit/verify_ticket_create_errors.php. */
+            $driverCode = (int)($e->errorInfo[1] ?? 0);
+            if ($driverCode !== 1062) { throw $e; }
+            // Someone else has this second: on to the next one, without waiting.
         }
     }
     throw new RuntimeException('Could not allocate a unique ticket ID after ' . $attempts . ' attempts.');
+}
+
+/**
+ * Insert a work order under a freshly generated id, retrying if another request wins
+ * the race for the same timestamp.
+ *
+ * @param callable $insert function(string $woId): void — performs the INSERT
+ * @return string the id actually committed
+ * @throws RuntimeException if it cannot settle within the attempt budget
+ */
+function wcc_insert_wo(PDO $pdo, callable $insert, int $attempts = 3): string
+{
+    $insert(null);
+    $id = (string)$pdo->lastInsertId();
+    if ($id === '' || $id === '0') {
+        throw new RuntimeException('Work order insert did not produce an id.');
+    }
+    return $id;
 }

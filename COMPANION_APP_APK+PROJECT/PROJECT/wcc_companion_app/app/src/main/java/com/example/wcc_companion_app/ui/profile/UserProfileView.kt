@@ -1,5 +1,6 @@
 package com.example.wcc_companion_app.ui.profile
 
+import com.example.wcc_companion_app.ui.perf.WccWindowDialog
 import android.content.res.Configuration
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
@@ -32,6 +33,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
@@ -57,10 +62,21 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.wcc_companion_app.R
 import com.example.wcc_companion_app.data.remote.models.AchievementsDataDto
 import com.example.wcc_companion_app.data.remote.models.GamifiedTierDto
 import com.example.wcc_companion_app.data.remote.models.ManualSkillDto
 import com.example.wcc_companion_app.data.remote.models.ProficiencyDto
+import com.example.wcc_companion_app.data.locale.AppLocale
+import com.example.wcc_companion_app.ui.theme.LocalWccGlass
+import com.example.wcc_companion_app.ui.theme.LocalWccType
+import com.example.wcc_companion_app.ui.theme.glassControl
+import com.example.wcc_companion_app.ui.theme.glassSurface
+import com.example.wcc_companion_app.ui.theme.toneText
+import com.example.wcc_companion_app.ui.components.pressScale
+import com.example.wcc_companion_app.ui.modules.ModuleShift
+import com.example.wcc_companion_app.ui.modules.ModuleText
+import androidx.compose.material.icons.rounded.*
 import kotlin.math.abs
 
 @Composable
@@ -72,13 +88,33 @@ fun UserProfileView(
     onLogout: () -> Unit = {},
     hapticsEnabled: Boolean = true,
     onHapticsEnabledChange: (Boolean) -> Unit = {},
+    soundEnabled: Boolean = true,
+    onSoundEnabledChange: (Boolean) -> Unit = {},
+    knobOnLeft: Boolean = true,
+    onKnobOnLeftChange: (Boolean) -> Unit = {},
     biometricLockEnabled: Boolean = false,
     biometricAvailable: Boolean = false,
     biometricStatusLabel: String = "",
     onBiometricLockEnabledChange: (Boolean) -> Unit = {},
     onOpenMyWork: (() -> Unit)? = null,
+    /** CA-19: in PPR / PPCL, what this account may do there (null in CMMS and PCM). */
+    moduleAccess: com.example.wcc_companion_app.ui.modules.ModuleAccessView? = null,
+    /** CA-04: the signed-in person's unsent actions + photos, for the sign-out warning. */
+    unsentCount: suspend () -> Int = { 0 },
+    /** CA-93: this phone signs in with its own key - signing out ends that pairing */
+    isPaired: () -> Boolean = { false },
+    onSyncNow: () -> Unit = {},
+    /** CA-27: the app language lives in Profile now (the top bar went Calm). */
+    currentLocale: AppLocale = AppLocale.ENGLISH,
+    onLocaleSelected: (AppLocale) -> Unit = {},
+    /** CA-12: pair this phone (PairScreen); the row shows only when the host gives it. */
+    onPairPhone: (() -> Unit)? = null,
 ) {
     val scrollState = rememberScrollState()
+    var showLanguage by remember { mutableStateOf(false) }
+    var showNavGuide by remember { mutableStateOf(false) }
+    val glass = LocalWccGlass.current
+    val type = LocalWccType.current
     var showLogoutDialog by remember { mutableStateOf(false) }
     var selectedProficiency by remember { mutableStateOf<ProficiencyDto?>(null) }
     var showHelp by remember { mutableStateOf(false) }
@@ -115,10 +151,18 @@ fun UserProfileView(
                 }
             }
     ) {
-        val scrollY = scrollState.value.toFloat()
+        // CA-28: the avatar shrinks with the scroll (160 -> 60 dp over 400 px) and the hero's layout
+        // follows it, exactly as before - but the scroll is read in the LAYOUT phase (Modifier.layout
+        // below), not here: reading it here recomposed the whole Profile on every scroll frame.
         val shrinkRange = 400f
-        val scrollProgress = (scrollY / shrinkRange).coerceIn(0f, 1f)
-        val avatarSize = (160f - scrollProgress * 100f).coerceIn(60f, 160f)
+        fun avatarSizeNow(): Float =
+            (160f - (scrollState.value / shrinkRange).coerceIn(0f, 1f) * 100f).coerceIn(60f, 160f)
+        /** A square of [sideDp] dp, sized in the layout phase. */
+        fun Modifier.squareNow(sideDp: () -> Float): Modifier = this.layout { measurable, _ ->
+            val side = sideDp().dp.roundToPx()
+            val p = measurable.measure(Constraints.fixed(side, side))
+            layout(side, side) { p.place(0, 0) }
+        }
 
         Column(
             modifier = Modifier
@@ -130,70 +174,83 @@ fun UserProfileView(
                 .padding(bottom = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Room for fixed upper-right about control
-            Spacer(modifier = Modifier.height(24.dp))
-            Spacer(modifier = Modifier.height(16.dp))
+            // the About control sits at the top of the page and scrolls with it (lint 2026-10-23: as a fixed
+            // overlay it covered the cards once the page scrolled)
+            Box(Modifier.fillMaxWidth().padding(top = 4.dp), contentAlignment = Alignment.TopEnd) {
+                com.example.wcc_companion_app.ui.components.ProfileAboutHoldControl(
+                    onHoldComplete = { showAboutDialog = true },
+                )
+            }
 
             // Premium hero: pulsing halo + dual-ring avatar
-            val heroPulse by rememberInfiniteTransition(label = "hero").animateFloat(
-                initialValue = 0.55f,
-                targetValue = 1f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(1800, easing = FastOutSlowInEasing),
-                    repeatMode = RepeatMode.Reverse
-                ),
-                label = "hero_pulse"
-            )
+            // a State, read only while drawing the halo and in the shadow's layer (CA-28)
+            // CA-57: on the app's motion clock, so it rests with the rest of the app when idle
+            val heroPulse = com.example.wcc_companion_app.ui.perf.motionPingPong(0.55f, 1f, 1800, FastOutSlowInEasing)
             val primary = MaterialTheme.colorScheme.primary
             Box(contentAlignment = Alignment.Center) {
                 Box(
                     modifier = Modifier
-                        .size((avatarSize + 28f).dp)
-                        .background(
-                            Brush.radialGradient(
-                                listOf(
-                                    primary.copy(alpha = 0.22f * heroPulse),
-                                    Color.Transparent
+                        .squareNow { avatarSizeNow() + 28f }
+                        // the halo: the radial brush inside the circle, as .background(brush, CircleShape) drew it
+                        .drawBehind {
+                            drawCircle(
+                                Brush.radialGradient(
+                                    listOf(primary.copy(alpha = 0.22f * heroPulse.value), Color.Transparent)
                                 )
-                            ),
-                            CircleShape
-                        )
+                            )
+                        }
                 )
                 Box(
                     modifier = Modifier
-                        .size(avatarSize.dp)
-                        .shadow(
-                            elevation = 12.dp,
-                            shape = CircleShape,
-                            ambientColor = primary.copy(alpha = 0.45f * heroPulse),
-                            spotColor = primary.copy(alpha = 0.35f * heroPulse)
-                        )
+                        .squareNow { avatarSizeNow() }
+                        // = .shadow(12.dp, CircleShape, ambient/spot by the pulse), with the pulse read here
+                        .graphicsLayer {
+                            shadowElevation = 12.dp.toPx()
+                            shape = CircleShape
+                            clip = true
+                            ambientShadowColor = primary.copy(alpha = 0.45f * heroPulse.value)
+                            spotShadowColor = primary.copy(alpha = 0.35f * heroPulse.value)
+                        }
                         .clip(CircleShape)
                         .background(
                             Brush.linearGradient(
                                 listOf(
                                     primary,
                                     primary.copy(alpha = 0.55f),
-                                    Color(0xFF0C4A6E)
+                                    androidx.compose.ui.graphics.lerp(primary, Color.Black, 0.6f)
                                 )
                             )
                         )
+                        // CA-27 glass edge: a light top-to-bottom ring
                         .border(
-                            BorderStroke(3.dp, Color.White.copy(alpha = 0.35f)),
-                            CircleShape
-                        )
-                        .border(
-                            BorderStroke(1.5.dp, primary.copy(alpha = 0.9f)),
+                            BorderStroke(2.dp, Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.55f), Color.White.copy(alpha = 0.08f)))),
                             CircleShape
                         ),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        Icons.Default.Person,
-                        contentDescription = "Profile",
-                        modifier = Modifier.size((avatarSize * 0.55f).dp),
-                        tint = Color.White
-                    )
+                    val initials = remember(profileData) {
+                        com.example.wcc_companion_app.ui.components.initialsOf(profileData?.get("name")?.toString())
+                    }
+                    if (initials != null) {
+                        Text(
+                            initials,
+                            style = type.number.copy(fontSize = 56.sp, lineHeight = 60.sp),
+                            color = Color.White,
+                            maxLines = 1,
+                            modifier = Modifier.graphicsLayer {
+                                val k = avatarSizeNow() / 160f
+                                scaleX = k
+                                scaleY = k
+                            }
+                        )
+                    } else {
+                        Icon(
+                            Icons.Default.Person,
+                            contentDescription = ModuleText.s(R.string.ui_profile_cd_avatar),
+                            modifier = Modifier.squareNow { avatarSizeNow() * 0.55f },
+                            tint = Color.White
+                        )
+                    }
                 }
             }
 
@@ -201,69 +258,69 @@ fun UserProfileView(
 
             Text(
                 profileData?.get("name")?.toString() ?: "---",
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.Black,
-                color = MaterialTheme.colorScheme.primary
+                style = type.panelTitle,
+                color = glass.text,
+                textAlign = TextAlign.Center
             )
+            // David: the account name the server knows this person by, under the name, above the badge
+            profileData?.get("username")?.toString()?.takeIf { it.isNotBlank() }?.let { account ->
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(account, style = type.value, color = glass.text2, maxLines = 1)
+            }
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                "Badge ${profileData?.get("badge")?.toString() ?: "---"}",
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 0.4.sp
+                ModuleText.s(R.string.ui_profile_badge, profileData?.get("badge")?.toString() ?: "---"),
+                style = type.mono,
+                color = glass.text3
             )
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            Surface(
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.9f),
-                shape = RoundedCornerShape(50),
-                border = BorderStroke(1.dp, primary.copy(alpha = 0.35f)),
-                shadowElevation = 2.dp
-            ) {
-                Text(
-                    profileData?.get("role")?.toString()
-                        ?: profileData?.get("role_name")?.toString()
-                        ?: "---",
-                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer
-                )
-            }
+            com.example.wcc_companion_app.ui.components.WccPill(
+                text = profileData?.get("role")?.toString()
+                    ?: profileData?.get("role_name")?.toString()
+                    ?: "---",
+                hue = primary,
+                dot = false,
+            )
 
-            Spacer(modifier = Modifier.height(32.dp))
+            Spacer(modifier = Modifier.height(28.dp))
+
+            // The module the app is in leads (CA-19): its access, before the CMMS figures
+            moduleAccess?.let { access ->
+                ModuleAccessSection(access)
+                Spacer(modifier = Modifier.height(24.dp))
+            }
 
             // Floor-tech KPIs only (companion cannot announce/raise tickets):
             //  - Interventions = real ticket_actions you logged
             //  - Avg wrench   = mean duration of those sessions
             //  - Live as PIC  = open/pending/escalated/hold tickets with you as PIC
             //  - Closed out   = tickets you closed (closed_by)
-            ProfileCard(title = "PERFORMANCE DASHBOARD") {
+            ProfileCard(title = ModuleText.s(R.string.ui_profile_card_performance)) {
                 Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                         StatBox(
                             modifier = Modifier.weight(1f),
                             value = profileData?.get("interventions")?.toString() ?: "-",
-                            label = "INTERVENTIONS"
+                            label = ModuleText.s(R.string.ui_profile_stat_interventions)
                         )
                         StatBox(
                             modifier = Modifier.weight(1f),
                             value = profileData?.get("avg_wrench_time")?.toString() ?: "-",
-                            label = "AVG WRENCH TIME"
+                            label = ModuleText.s(R.string.ui_profile_stat_avg_wrench)
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                         StatBox(
                             modifier = Modifier.weight(1f),
                             value = profileData?.get("tickets_as_pic")?.toString() ?: "0",
-                            label = "LIVE AS PIC"
+                            label = ModuleText.s(R.string.ui_profile_stat_live_as_pic)
                         )
                         StatBox(
                             modifier = Modifier.weight(1f),
                             value = profileData?.get("tickets_closed")?.toString() ?: "-",
-                            label = "TICKETS CLOSED OUT"
+                            label = ModuleText.s(R.string.ui_profile_stat_tickets_closed)
                         )
                     }
                 }
@@ -273,30 +330,30 @@ fun UserProfileView(
 
             // Career totals across full history (not shift-scoped).
             val life = achievements?.lifetime
-            ProfileCard(title = "LIFETIME") {
+            ProfileCard(title = ModuleText.s(R.string.ui_profile_card_lifetime)) {
                 Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                         StatBox(
                             modifier = Modifier.weight(1f),
                             value = life?.tickets_worked?.toString() ?: "—",
-                            label = "TICKETS WORKED"
+                            label = ModuleText.s(R.string.ui_profile_stat_tickets_worked)
                         )
                         StatBox(
                             modifier = Modifier.weight(1f),
                             value = life?.total_wrench_label ?: "—",
-                            label = "TOTAL WRENCH"
+                            label = ModuleText.s(R.string.ui_profile_stat_total_wrench)
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                         StatBox(
                             modifier = Modifier.weight(1f),
                             value = life?.tickets_closed?.toString() ?: "—",
-                            label = "CLOSED OUT"
+                            label = ModuleText.s(R.string.ui_profile_stat_closed_out)
                         )
                         StatBox(
                             modifier = Modifier.weight(1f),
                             value = life?.work_orders_completed?.toString() ?: "—",
-                            label = "WOs COMPLETED"
+                            label = ModuleText.s(R.string.ui_profile_stat_wos_completed)
                         )
                     }
                 }
@@ -322,78 +379,155 @@ fun UserProfileView(
 
             Spacer(modifier = Modifier.height(24.dp))
 
-            ProfileCard(title = "DEVICE SETTINGS") {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                "Haptic feedback",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp
-                            )
-                            Text(
-                                "Nav ticks + warn rumble on the floor menu",
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
+            // CA-27: how the app looks and speaks (David: "make [the font] an option inside the my
+            // profile area, let users choose"); the language moved here from the top bar.
+            val appContext = androidx.compose.ui.platform.LocalContext.current
+            val typeStyle by com.example.wcc_companion_app.ui.theme.AppearancePrefs.typeStyle(appContext).collectAsState()
+            ProfileCard(title = ModuleText.s(R.string.ui_profile_card_appearance)) {
+                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Column {
+                        Text(ModuleText.s(R.string.ui_profile_text_style_title), style = type.cardTitleSmall, color = glass.text)
+                        Text(typeStyle.subtitle, style = type.small, color = glass.text2)
+                    }
+                    val inter = com.example.wcc_companion_app.ui.theme.rememberInterFamily()
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        com.example.wcc_companion_app.ui.theme.TypeStyle.entries.forEach { option ->
+                            TypeStyleTile(
+                                option = option,
+                                inter = inter,
+                                selected = option == typeStyle,
+                                onClick = { com.example.wcc_companion_app.ui.theme.AppearancePrefs.setTypeStyle(appContext, option) },
+                                modifier = Modifier.weight(1f)
                             )
                         }
+                    }
+                    SettingDivider()
+                    SettingRow(
+                        icon = Icons.Rounded.Translate,
+                        hue = Color(0xFF0EA5E9),
+                        title = ModuleText.s(R.string.ui_profile_language_title),
+                        subtitle = currentLocale.nativeLabel,
+                        onClick = { showLanguage = true },
+                    ) { SettingChevron() }
+                    // CA-57 (David's grill, 6 Dec): the idle timer and the app's own motion switch, per phone
+                    val motionSettings by com.example.wcc_companion_app.ui.perf.MotionPrefs.settings(appContext).collectAsState()
+                    var showIdleTimer by remember { mutableStateOf(false) }
+                    val phoneTimeoutMs = remember(showIdleTimer) {
+                        com.example.wcc_companion_app.ui.perf.MotionPrefs.phoneTimeoutMs(appContext)
+                    }
+                    SettingRow(
+                        icon = Icons.Rounded.Timer,
+                        hue = Color(0xFF14B8A6),
+                        title = ModuleText.s(R.string.ui_idle_timer_title),
+                        subtitle = motionSettings.customMs?.let { com.example.wcc_companion_app.ui.components.idleTimerLabel(it) }
+                            ?: ModuleText.s(R.string.ui_idle_timer_phone, com.example.wcc_companion_app.ui.components.idleTimerLabel(phoneTimeoutMs)),
+                        onClick = { showIdleTimer = true },
+                    ) { SettingChevron() }
+                    SettingRow(
+                        icon = Icons.Rounded.Waves,
+                        hue = Color(0xFF6366F1),
+                        title = ModuleText.s(R.string.ui_motion_title),
+                        subtitle = ModuleText.s(if (motionSettings.still) R.string.ui_motion_still else R.string.ui_motion_moving),
+                        onClick = { com.example.wcc_companion_app.ui.perf.MotionPrefs.setStill(appContext, !motionSettings.still) },
+                    ) {
                         Switch(
-                            checked = hapticsEnabled,
-                            onCheckedChange = onHapticsEnabledChange
+                            checked = !motionSettings.still,
+                            onCheckedChange = { com.example.wcc_companion_app.ui.perf.MotionPrefs.setStill(appContext, !it) },
+                            colors = wccSwitchColors()
                         )
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
+                    if (showIdleTimer) {
+                        com.example.wcc_companion_app.ui.components.IdleTimerDialog(
+                            intro = ModuleText.s(R.string.ui_idle_timer_hint),
+                            phoneTimeoutMs = phoneTimeoutMs,
+                            selectedMs = motionSettings.customMs,
+                            onPick = { com.example.wcc_companion_app.ui.perf.MotionPrefs.setCustom(appContext, it) },
+                            onDismiss = { showIdleTimer = false },
+                        )
+                    }
+                    SettingRow(
+                        icon = Icons.Rounded.Explore,
+                        hue = Color(0xFF8B5CF6),
+                        title = ModuleText.s(R.string.ui_profile_nav_guide_title),
+                        subtitle = ModuleText.s(R.string.ui_profile_nav_guide_sub),
+                        onClick = { showNavGuide = true },
+                    ) { SettingChevron() }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(24.dp))
+
+            ProfileCard(title = ModuleText.s(R.string.ui_profile_card_device)) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    SettingRow(
+                        icon = Icons.Rounded.Vibration,
+                        hue = Color(0xFFF59E0B),
+                        title = ModuleText.s(R.string.ui_profile_haptics_title),
+                        subtitle = ModuleText.s(R.string.ui_profile_haptics_sub),
+                        onClick = { onHapticsEnabledChange(!hapticsEnabled) },
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                "Biometric app lock",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp
-                            )
-                            Text(
-                                if (biometricAvailable) {
-                                    "Fingerprint / face / device PIN — this phone only, no plant sync"
-                                } else {
-                                    biometricStatusLabel.ifBlank {
-                                        "Unavailable on this device"
-                                    }
-                                },
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
-                            )
-                        }
+                        Switch(checked = hapticsEnabled, onCheckedChange = onHapticsEnabledChange, colors = wccSwitchColors())
+                    }
+                    SettingRow(
+                        icon = Icons.Rounded.MusicNote,
+                        hue = Color(0xFF22C55E),
+                        title = ModuleText.s(R.string.ui_profile_sounds_title),
+                        subtitle = ModuleText.s(R.string.ui_profile_sounds_sub),
+                        onClick = { onSoundEnabledChange(!soundEnabled) },
+                    ) {
+                        Switch(checked = soundEnabled, onCheckedChange = onSoundEnabledChange, colors = wccSwitchColors())
+                    }
+                    SettingRow(
+                        icon = Icons.Rounded.Apps,
+                        hue = Color(0xFFEA580C),
+                        title = ModuleText.s(R.string.ui_profile_knob_left_title),
+                        subtitle = ModuleText.s(R.string.ui_profile_knob_left_sub),
+                        onClick = { onKnobOnLeftChange(!knobOnLeft) },
+                    ) {
+                        Switch(checked = knobOnLeft, onCheckedChange = onKnobOnLeftChange, colors = wccSwitchColors())
+                    }
+                    SettingRow(
+                        icon = Icons.Rounded.Fingerprint,
+                        hue = Color(0xFF3B82F6),
+                        title = ModuleText.s(R.string.ui_profile_biometric_title),
+                        subtitle = if (biometricAvailable) {
+                            ModuleText.s(R.string.ui_profile_biometric_sub)
+                        } else {
+                            biometricStatusLabel.ifBlank {
+                                ModuleText.s(R.string.ui_profile_biometric_unavailable)
+                            }
+                        },
+                        onClick = if (biometricAvailable) ({ onBiometricLockEnabledChange(!(biometricLockEnabled && biometricAvailable)) }) else null,
+                    ) {
                         Switch(
                             checked = biometricLockEnabled && biometricAvailable,
                             enabled = biometricAvailable,
-                            onCheckedChange = onBiometricLockEnabledChange
+                            onCheckedChange = onBiometricLockEnabledChange,
+                            colors = wccSwitchColors()
                         )
                     }
+                    if (onPairPhone != null) {
+                        SettingRow(
+                            icon = Icons.Rounded.QrCodeScanner,
+                            hue = Color(0xFF0EA5E9),
+                            title = ModuleText.s(R.string.ui_profile_pair_title),
+                            subtitle = ModuleText.s(R.string.ui_profile_pair_sub),
+                            onClick = onPairPhone,
+                        ) { SettingChevron() }
+                    }
                     if (onOpenMyWork != null) {
-                        Surface(
+                        val myWorkInteraction = remember { MutableInteractionSource() }
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { onOpenMyWork() },
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(
-                                1.dp,
-                                MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-                            )
+                                .height(52.dp)
+                                .pressScale(myWorkInteraction)
+                                .background(primary.copy(alpha = if (glass.isDark) 0.16f else 0.10f), RoundedCornerShape(50))
+                                .border(1.dp, primary.copy(alpha = 0.40f), RoundedCornerShape(50))
+                                .clickable(myWorkInteraction, indication = null) { onOpenMyWork() },
+                            contentAlignment = Alignment.Center
                         ) {
-                            Text(
-                                "Open My Work",
-                                modifier = Modifier
-                                    .padding(vertical = 14.dp)
-                                    .fillMaxWidth(),
-                                textAlign = TextAlign.Center,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
+                            Text(ModuleText.s(R.string.ui_profile_open_my_work), style = type.button, color = toneText(primary, glass.isDark))
                         }
                     }
                     com.example.wcc_companion_app.ui.components.AppVersionFooter(
@@ -404,37 +538,39 @@ fun UserProfileView(
 
             Spacer(modifier = Modifier.height(32.dp))
 
-            Surface(
+            val signOutInteraction = remember { MutableInteractionSource() }
+            Box(
                 modifier = Modifier
+                    .widthIn(max = PROFILE_MAX_WIDTH)
                     .fillMaxWidth()
-                    .clickable { showLogoutDialog = true },
-                color = Color(0xFFEF4444).copy(alpha = 0.1f),
-                shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.dp, Color(0xFFEF4444).copy(alpha = 0.3f))
+                    .height(56.dp)
+                    .pressScale(signOutInteraction)
+                    .background(Color(0xFFEF4444).copy(alpha = if (glass.isDark) 0.12f else 0.08f), RoundedCornerShape(50))
+                    .border(1.dp, Color(0xFFEF4444).copy(alpha = 0.32f), RoundedCornerShape(50))
+                    .clickable(signOutInteraction, indication = null) { showLogoutDialog = true },
+                contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = "Sign Out",
-                    modifier = Modifier
-                        .padding(vertical = 16.dp)
-                        .fillMaxWidth(),
-                    textAlign = TextAlign.Center,
-                    color = Color(0xFFEF4444),
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp
+                    text = ModuleText.s(R.string.ui_profile_sign_out),
+                    style = type.button,
+                    color = toneText(Color(0xFFEF4444), glass.isDark),
                 )
             }
 
             Spacer(modifier = Modifier.height(100.dp))
         }
 
-        // Fixed upper-right: version //~ about — hold 3s to open About modal
-        com.example.wcc_companion_app.ui.components.ProfileAboutHoldControl(
-            onHoldComplete = { showAboutDialog = true },
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .statusBarsPadding()
-                .padding(top = 4.dp, end = 8.dp)
+    }
+
+    if (showLanguage) {
+        com.example.wcc_companion_app.ui.components.LanguagePickerDialog(
+            current = currentLocale,
+            onDismiss = { showLanguage = false },
+            onSelect = { showLanguage = false; onLocaleSelected(it) },
         )
+    }
+    if (showNavGuide) {
+        com.example.wcc_companion_app.ui.components.GestureCoachDialog(onDismiss = { showNavGuide = false })
     }
 
     if (showAboutDialog) {
@@ -458,35 +594,69 @@ fun UserProfileView(
     }
 
     if (showLogoutDialog) {
-        AlertDialog(
-            onDismissRequest = { showLogoutDialog = false },
-            title = {
-                Text("Sign Out of WCC Companion?", fontWeight = FontWeight.Black)
-            },
-            text = {
+        // CA-04: say what happens to unsent work before signing out (it is kept, never deleted)
+        var unsent by remember { mutableStateOf(0) }
+        LaunchedEffect(Unit) { unsent = unsentCount() }
+        val signOutGlass = LocalWccGlass.current
+        val signOutType = LocalWccType.current
+        com.example.wcc_companion_app.ui.ppr.WbSheet(onDismiss = { showLogoutDialog = false }) {
+            Text(ModuleText.s(R.string.ui_signout_title), style = signOutType.panelTitle, color = signOutGlass.text)
+            if (unsent > 0) {
                 Text(
-                    "You will need to reconnect to the workshop server to access tickets.",
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                    if (unsent == 1) ModuleText.s(R.string.ui_signout_unsent_one) else ModuleText.s(R.string.ui_signout_unsent_many, unsent),
+                    style = signOutType.value,
+                    color = toneText(com.example.wcc_companion_app.ui.theme.WccStatus.Orange, signOutGlass.isDark)
                 )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showLogoutDialog = false
-                        onLogout()
-                    }
-                ) {
-                    Text("Log Out", color = Color(0xFFEF4444), fontWeight = FontWeight.Bold)
+                Text(
+                    ModuleText.s(if (unsent == 1) R.string.ui_signout_stays_one else R.string.ui_signout_stays_many),
+                    style = signOutType.small,
+                    color = signOutGlass.text2
+                )
+            }
+            Text(ModuleText.s(R.string.ui_signout_reconnect), style = signOutType.small, color = signOutGlass.text2)
+            // CA-93 (Redmi, 11 Dec): on a paired phone the key goes - coming back needs a new code from My Profile
+            if (remember { isPaired() }) {
+                Text(ModuleText.s(R.string.ui_signout_unpair), style = signOutType.small, color = signOutGlass.text2)
+            }
+            if (unsent > 0) {
+                // the safe way out comes first: send the work, then sign out
+                com.example.wcc_companion_app.ui.components.WccPrimaryButton(
+                    label = ModuleText.s(R.string.ui_signout_sync_now),
+                    onClick = { showLogoutDialog = false; onSyncNow() },
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                    height = 52.dp
+                )
+                com.example.wcc_companion_app.ui.ppr.GlassButton(
+                    ModuleText.s(R.string.ui_form_cancel),
+                    Modifier.fillMaxWidth().height(52.dp),
+                    { showLogoutDialog = false }
+                )
+                com.example.wcc_companion_app.ui.components.WccPrimaryButton(
+                    label = ModuleText.s(R.string.ui_signout_anyway),
+                    onClick = { showLogoutDialog = false; onLogout() },
+                    containerColor = com.example.wcc_companion_app.ui.theme.WccStatus.Red,
+                    contentColor = Color.White,
+                    modifier = Modifier.fillMaxWidth(),
+                    height = 52.dp
+                )
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
+                    com.example.wcc_companion_app.ui.ppr.GlassButton(
+                        ModuleText.s(R.string.ui_form_cancel),
+                        Modifier.weight(1f).height(52.dp),
+                        { showLogoutDialog = false }
+                    )
+                    com.example.wcc_companion_app.ui.components.WccPrimaryButton(
+                        label = ModuleText.s(R.string.ui_profile_sign_out),
+                        onClick = { showLogoutDialog = false; onLogout() },
+                        containerColor = com.example.wcc_companion_app.ui.theme.WccStatus.Red,
+                        contentColor = Color.White,
+                        modifier = Modifier.weight(1f),
+                        height = 52.dp
+                    )
                 }
-            },
-            dismissButton = {
-                TextButton(onClick = { showLogoutDialog = false }) {
-                    Text("Cancel")
-                }
-            },
-            containerColor = MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(24.dp)
-        )
+            }
+        }
     }
 }
 
@@ -501,12 +671,12 @@ private fun AchievementsSection(
     val list = achievements?.proficiencies.orEmpty()
 
     ProfileCard(
-        title = "ACHIEVEMENTS",
+        title = ModuleText.s(R.string.ui_profile_card_achievements),
         trailing = {
             IconButton(onClick = onOpenHelp, modifier = Modifier.size(32.dp)) {
                 Icon(
                     Icons.Default.HelpOutline,
-                    contentDescription = "How achievements work",
+                    contentDescription = ModuleText.s(R.string.ui_profile_cd_achievements_help),
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(20.dp)
                 )
@@ -525,7 +695,8 @@ private fun AchievementsSection(
         if (summary != null && summary.proficiency_count > 0) {
             Text(
                 buildString {
-                    append("${summary.proficiency_count} unlocked")
+                    append(ModuleText.s(R.string.ui_profile_ach_unlocked, summary.proficiency_count))
+                    // CA-17: the tier names stay as the server names them, as on the medals
                     if (summary.expert_count > 0) append(" · ${summary.expert_count} Expert")
                     if (summary.master_count > 0) append(" · ${summary.master_count} Master")
                 },
@@ -538,7 +709,7 @@ private fun AchievementsSection(
 
         if (list.isEmpty()) {
             Text(
-                "Close interventions to unlock machine badges. Wrench time on mapped equipment categories earns tiers automatically.",
+                ModuleText.s(R.string.ui_profile_ach_empty),
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
                 fontSize = 13.sp,
                 lineHeight = 18.sp
@@ -600,17 +771,9 @@ private fun DualIconBadge(
         )
     )
 
+    // CA-57: on the app's motion clock, so it rests with the rest of the app when idle
     val shimmer = if (sheen.animated) {
-        val t = rememberInfiniteTransition(label = "badge_sheen_$tierKey")
-        t.animateFloat(
-            initialValue = 0.35f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(sheen.periodMs, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "sheen_pulse"
-        ).value
+        com.example.wcc_companion_app.ui.perf.motionPingPong(0.35f, 1f, sheen.periodMs, FastOutSlowInEasing).value
     } else {
         1f
     }
@@ -869,7 +1032,7 @@ private fun AchievementMedal(
                 )
 
                 Text(
-                    "${formatHours(proficiency.hours)} h · ${proficiency.category}",
+                    ModuleText.s(R.string.ui_profile_medal_hours, formatHours(proficiency.hours), proficiency.category),
                     fontSize = 10.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -880,7 +1043,7 @@ private fun AchievementMedal(
 
                 if (isMaster || proficiency.next == null) {
                     Text(
-                        "MAX TIER",
+                        ModuleText.s(R.string.ui_profile_medal_max_tier),
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
                         color = tierColor.copy(alpha = 0.85f)
@@ -898,7 +1061,12 @@ private fun AchievementMedal(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        "${formatHours(proficiency.next.remaining_hours ?: 0.0)}h → ${normalizeEmoji(proficiency.next.tier_icon.orEmpty(), "◆")} ${proficiency.next.tier.orEmpty()}",
+                        ModuleText.s(
+                            R.string.ui_profile_medal_next,
+                            formatHours(proficiency.next.remaining_hours ?: 0.0),
+                            normalizeEmoji(proficiency.next.tier_icon.orEmpty(), "◆"),
+                            proficiency.next.tier.orEmpty()
+                        ),
                         fontSize = 10.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -915,10 +1083,10 @@ private fun CertificationsSection(
     skills: List<ManualSkillDto>,
     error: String?
 ) {
-    ProfileCard(title = "CERTIFICATIONS") {
+    ProfileCard(title = ModuleText.s(R.string.ui_profile_card_certifications)) {
         if (skills.isEmpty()) {
             Text(
-                error ?: "No certifications on file.",
+                error ?: ModuleText.s(R.string.ui_profile_certs_empty),
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
                 fontSize = 13.sp
             )
@@ -926,6 +1094,37 @@ private fun CertificationsSection(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 skills.forEach { skill ->
                     CertPlaque(skill)
+                }
+            }
+        }
+    }
+}
+
+/** PPR / PPCL access: role, project scope (PPR) and each permission in the server's own words. */
+@Composable
+private fun ModuleAccessSection(access: com.example.wcc_companion_app.ui.modules.ModuleAccessView) {
+    ProfileCard(title = access.title) {
+        // CA-27: the same type and colours as every other Profile card
+        val glass = LocalWccGlass.current
+        val type = LocalWccType.current
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            val head = listOfNotNull(access.role, access.scope).joinToString(" · ")
+            if (head.isNotBlank()) {
+                Text(head, style = type.cardTitleSmall, color = glass.text)
+            }
+            access.message?.let {
+                Text(it, style = type.small, color = glass.text2)
+            }
+            access.abilities.forEach { a ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        Icons.Rounded.CheckCircle,
+                        contentDescription = null,
+                        tint = toneText(com.example.wcc_companion_app.ui.theme.WccStatus.Green, glass.isDark),
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(a, style = type.small, color = glass.text)
                 }
             }
         }
@@ -977,14 +1176,14 @@ private fun CertPlaque(skill: ManualSkillDto) {
                 )
                 if (skill.state != "none") {
                     Text(
-                        "${skill.icon} ${skill.label}".trim(),
+                        "${skill.icon} ${ModuleShift.certLine(skill)}".trim(),
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = stateColor
                     )
                 } else {
                     Text(
-                        skill.label.ifBlank { "No expiry" },
+                        ModuleShift.certLine(skill),
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
                     )
@@ -1000,7 +1199,7 @@ private fun ProficiencyDetailDialog(
     onDismiss: () -> Unit
 ) {
     val tierColor = parseHexColor(proficiency.tier_color)
-    Dialog(
+    WccWindowDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
@@ -1025,7 +1224,7 @@ private fun ProficiencyDetailDialog(
             ) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     IconButton(onClick = onDismiss) {
-                        Icon(Icons.Default.Close, contentDescription = "Close")
+                        Icon(Icons.Default.Close, contentDescription = ModuleText.s(R.string.ui_profile_cd_close))
                     }
                 }
 
@@ -1054,7 +1253,7 @@ private fun ProficiencyDetailDialog(
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    "${formatHours(proficiency.hours)} hours logged",
+                    ModuleText.s(R.string.ui_profile_detail_hours_logged, formatHours(proficiency.hours)),
                     fontSize = 22.sp,
                     fontWeight = FontWeight.Black,
                     color = MaterialTheme.colorScheme.onSurface
@@ -1073,13 +1272,18 @@ private fun ProficiencyDetailDialog(
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        "${formatHours(proficiency.next.remaining_hours ?: 0.0)}h to ${proficiency.next.tier_icon} ${proficiency.next.tier}",
+                        ModuleText.s(
+                            R.string.ui_profile_detail_next,
+                            formatHours(proficiency.next.remaining_hours ?: 0.0),
+                            proficiency.next.tier_icon.toString(),
+                            proficiency.next.tier.toString()
+                        ),
                         fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
                     )
                 } else {
                     Text(
-                        "Top tier reached",
+                        ModuleText.s(R.string.ui_profile_detail_top_tier),
                         fontWeight = FontWeight.Bold,
                         color = tierColor
                     )
@@ -1095,7 +1299,7 @@ private fun ProficiencyDetailDialog(
                 )
                 Spacer(modifier = Modifier.height(12.dp))
                 Text(
-                    "Earned from closed interventions on this equipment category. Both the tier medal and the category icon come from the plant skill ladder.",
+                    ModuleText.s(R.string.ui_profile_detail_note),
                     textAlign = TextAlign.Center,
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
@@ -1113,74 +1317,46 @@ private fun AchievementsHelpDialog(
 ) {
     val tiers = ladder.ifEmpty {
         listOf(
-            GamifiedTierDto(200, "Master", "👑", "#eab308", "Deep specialist."),
-            GamifiedTierDto(100, "Expert", "💎", "#a855f7", "Hard faults unaided."),
-            GamifiedTierDto(40, "Proficient", "🥇", "#3b82f6", "Routine + most non-routine."),
-            GamifiedTierDto(20, "Competent", "🥈", "#10b981", "Unsupervised standard faults."),
-            GamifiedTierDto(10, "Advanced", "🥉", "#f97316", "Past the basics."),
-            GamifiedTierDto(0, "Novice", "🌱", "#94a3b8", "Getting started.")
+            GamifiedTierDto(200, "Master", "👑", "#eab308", ModuleText.s(R.string.ui_profile_tier_blurb_master)),
+            GamifiedTierDto(100, "Expert", "💎", "#a855f7", ModuleText.s(R.string.ui_profile_tier_blurb_expert)),
+            GamifiedTierDto(40, "Proficient", "🥇", "#3b82f6", ModuleText.s(R.string.ui_profile_tier_blurb_proficient)),
+            GamifiedTierDto(20, "Competent", "🥈", "#10b981", ModuleText.s(R.string.ui_profile_tier_blurb_competent)),
+            GamifiedTierDto(10, "Advanced", "🥉", "#f97316", ModuleText.s(R.string.ui_profile_tier_blurb_advanced)),
+            GamifiedTierDto(0, "Novice", "🌱", "#94a3b8", ModuleText.s(R.string.ui_profile_tier_blurb_novice))
         )
     }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text("How Achievements Work", fontWeight = FontWeight.Black)
-        },
-        text = {
-            Column(
+    val helpGlass = LocalWccGlass.current
+    val helpType = LocalWccType.current
+    com.example.wcc_companion_app.ui.ppr.WbSheet(onDismiss = onDismiss) {
+        Text(ModuleText.s(R.string.ui_profile_help_title), style = helpType.panelTitle, color = helpGlass.text)
+        Text(ModuleText.s(R.string.ui_profile_help_intro), style = helpType.small, color = helpGlass.text2)
+        tiers.forEach { t ->
+            val c = parseHexColor(t.color)
+            val range = if (t.min == 0) ModuleText.s(R.string.ui_profile_help_under_10h)
+                else ModuleText.s(R.string.ui_profile_help_min_hours, t.min)
+            Row(
                 modifier = Modifier
-                    .heightIn(max = 420.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    .fillMaxWidth()
+                    .glassControl(helpGlass, RoundedCornerShape(16.dp), hairline = true)
+                    .padding(10.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    "Proficiencies are earned automatically from closed intervention wrench time on equipment categories mapped in the Skill Configurator. Each badge shows the tier medal and the category icon.",
-                    fontSize = 13.sp,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f),
-                    lineHeight = 18.sp
-                )
-                tiers.forEach { t ->
-                    val c = parseHexColor(t.color)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(c.copy(alpha = 0.08f))
-                            .border(BorderStroke(1.dp, c.copy(alpha = 0.35f)), RoundedCornerShape(12.dp))
-                            .padding(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(t.icon, fontSize = 22.sp)
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column {
-                            Text(
-                                "${t.tier} · ${if (t.min == 0) "under 10 h" else "${t.min}+ h"}",
-                                fontWeight = FontWeight.Bold,
-                                color = c,
-                                fontSize = 13.sp
-                            )
-                            Text(
-                                t.blurb,
-                                fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
-                            )
-                        }
-                    }
+                Text(t.icon, fontSize = 22.sp)
+                Spacer(modifier = Modifier.width(10.dp))
+                Column {
+                    Text("${t.tier} · $range", style = helpType.value, color = toneText(c, helpGlass.isDark))
+                    Text(t.blurb, style = helpType.small, color = helpGlass.text2)
                 }
-                Text(
-                    "Certifications are separate — admin-granted, may expire. They are not earned from wrench time.",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
-                )
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Got it", fontWeight = FontWeight.Bold)
-            }
-        },
-        shape = RoundedCornerShape(24.dp)
-    )
+        }
+        Text(ModuleText.s(R.string.ui_profile_help_certs_note), style = helpType.small, color = helpGlass.text2)
+        com.example.wcc_companion_app.ui.components.WccPrimaryButton(
+            label = ModuleText.s(R.string.ui_profile_help_got_it),
+            onClick = onDismiss,
+            modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+            height = 52.dp
+        )
+    }
 }
 
 @Composable
@@ -1189,65 +1365,49 @@ private fun ProfileCard(
     trailing: @Composable (() -> Unit)? = null,
     content: @Composable () -> Unit
 ) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.5f),
-        shape = RoundedCornerShape(24.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
+    // CA-27 "Glass edge": the same surface as the rail cards, an eyebrow title, a hairline
+    val glass = LocalWccGlass.current
+    Column(
+        modifier = Modifier
+            .widthIn(max = PROFILE_MAX_WIDTH)
+            .fillMaxWidth()
+            .glassSurface(glass, RoundedCornerShape(24.dp), elevation = 8.dp)
+            .padding(20.dp)
     ) {
-        Column(modifier = Modifier.padding(24.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    title,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.weight(1f)
-                )
-                trailing?.invoke()
-            }
-            Spacer(modifier = Modifier.height(16.dp))
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(1.dp)
-                    .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.1f))
-            )
-            Spacer(modifier = Modifier.height(16.dp))
-            content()
+        Row(
+            modifier = Modifier.fillMaxWidth().heightIn(min = 24.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            com.example.wcc_companion_app.ui.components.WccEyebrow(title, modifier = Modifier.weight(1f))
+            trailing?.invoke()
         }
+        Spacer(modifier = Modifier.height(12.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(glass.hairline)
+        )
+        Spacer(modifier = Modifier.height(14.dp))
+        content()
     }
 }
 
 @Composable
 private fun StatBox(modifier: Modifier = Modifier, value: String, label: String) {
-    Surface(
-        modifier = modifier,
-        color = MaterialTheme.colorScheme.background.copy(alpha = 0.5f),
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
+    val glass = LocalWccGlass.current
+    val type = LocalWccType.current
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Top,     // the figures line up across a row
+        modifier = modifier
+            .fillMaxHeight()
+            .glassControl(glass, RoundedCornerShape(18.dp), hairline = true)
+            .padding(horizontal = 10.dp, vertical = 14.dp)
     ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.padding(16.dp)
-        ) {
-            Text(
-                value,
-                fontSize = 28.sp,
-                fontWeight = FontWeight.Black,
-                color = MaterialTheme.colorScheme.primary
-            )
-            Text(
-                label,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Center,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
-            )
-        }
+        com.example.wcc_companion_app.ui.components.WccTileValue(value)
+        Spacer(modifier = Modifier.height(2.dp))
+        com.example.wcc_companion_app.ui.components.WccTileLabel(label)
     }
 }
 
@@ -1275,4 +1435,129 @@ private fun normalizeEmoji(raw: String?, fallback: String): String {
     val t = raw?.trim().orEmpty()
     if (t.isEmpty() || t == "?" || t == "??" || t.contains('\uFFFD')) return fallback
     return t
+}
+
+/** CA-27: Profile's cards keep a readable width on a tablet, centred (the panels' rule). */
+private val PROFILE_MAX_WIDTH = 640.dp
+
+/** One settings line: a tinted icon tile, the title and its explanation, and a control at the end. */
+@Composable
+private fun SettingRow(
+    icon: ImageVector,
+    hue: Color,
+    title: String,
+    subtitle: String,
+    onClick: (() -> Unit)? = null,
+    trailing: @Composable () -> Unit,
+) {
+    val glass = LocalWccGlass.current
+    val type = LocalWccType.current
+    val interaction = remember { MutableInteractionSource() }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .then(
+                if (onClick != null) Modifier.clickable(interaction, indication = null, onClick = onClick)
+                else Modifier
+            ),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        com.example.wcc_companion_app.ui.components.WccIconTile(icon, hue, size = 40.dp, glyph = 22.dp)
+        Spacer(modifier = Modifier.width(14.dp))
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(title, style = type.cardTitleSmall, color = glass.text)
+            Text(subtitle, style = type.small, color = glass.text2)
+        }
+        trailing()
+    }
+}
+
+@Composable
+private fun SettingChevron() {
+    Icon(
+        Icons.Rounded.ChevronRight,
+        contentDescription = null,
+        tint = LocalWccGlass.current.text3,
+        modifier = Modifier.size(24.dp)
+    )
+}
+
+@Composable
+private fun SettingDivider() {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(1.dp)
+            .background(LocalWccGlass.current.hairline)
+    )
+}
+
+@Composable
+private fun wccSwitchColors(): SwitchColors {
+    val glass = LocalWccGlass.current
+    val primary = MaterialTheme.colorScheme.primary
+    return SwitchDefaults.colors(
+        checkedThumbColor = Color.White,
+        checkedTrackColor = primary,
+        checkedBorderColor = Color.Transparent,
+        uncheckedThumbColor = glass.text3,
+        uncheckedTrackColor = glass.control,
+        uncheckedBorderColor = glass.text3.copy(alpha = 0.5f),
+    )
+}
+
+/** A text style to pick: "Aa" set in that style, its name under it; the chosen one is ringed. */
+@Composable
+private fun TypeStyleTile(
+    option: com.example.wcc_companion_app.ui.theme.TypeStyle,
+    inter: androidx.compose.ui.text.font.FontFamily?,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val glass = LocalWccGlass.current
+    val type = LocalWccType.current
+    val primary = MaterialTheme.colorScheme.primary
+    val shape = RoundedCornerShape(18.dp)
+    val interaction = remember { MutableInteractionSource() }
+    val (family, weight) = when (option) {
+        com.example.wcc_companion_app.ui.theme.TypeStyle.INTER ->
+            (inter ?: androidx.compose.ui.text.font.FontFamily.Default) to FontWeight.SemiBold
+        com.example.wcc_companion_app.ui.theme.TypeStyle.ROBOTO ->
+            androidx.compose.ui.text.font.FontFamily.Default to FontWeight.Medium
+        com.example.wcc_companion_app.ui.theme.TypeStyle.ROBOTO_BLACK ->
+            androidx.compose.ui.text.font.FontFamily.Default to FontWeight.Black
+    }
+    Column(
+        modifier = modifier
+            .pressScale(interaction)
+            .then(
+                if (selected) Modifier
+                    .background(primary.copy(alpha = if (glass.isDark) 0.18f else 0.10f), shape)
+                    .border(1.5.dp, primary.copy(alpha = 0.7f), shape)
+                else Modifier.glassControl(glass, shape, hairline = true)
+            )
+            .clickable(interaction, indication = null, role = androidx.compose.ui.semantics.Role.RadioButton, onClick = onClick)
+            .padding(vertical = 12.dp, horizontal = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            "Aa",
+            fontFamily = family,
+            fontWeight = weight,
+            fontSize = 26.sp,
+            lineHeight = 30.sp,
+            color = if (selected) glass.text else glass.text2,
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            option.title,
+            style = type.chip,
+            color = if (selected) glass.text else glass.text2,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center
+        )
+    }
 }

@@ -24,7 +24,9 @@ data class LocalTicketEntity(
     val baseServerStatus: String? = null,
     val conflictMessage: String? = null,
     val updatedLocallyAt: Long = System.currentTimeMillis(),
-    val lastServerAt: Long? = null
+    val lastServerAt: Long? = null,
+    /** CA-40: the person in charge is not one the People Pickers offer (web OP-69). */
+    val picUnlisted: Boolean = false
 ) {
     fun toDto(): TicketDto = TicketDto(
         ticket_id = ticketId,
@@ -38,7 +40,8 @@ data class LocalTicketEntity(
         status = status,
         created_at = createdAt,
         closed_at = closedAt,
-        closed_by = closedBy
+        closed_by = closedBy,
+        pic_unlisted = if (picUnlisted) 1 else 0
     )
 
     companion object {
@@ -62,7 +65,8 @@ data class LocalTicketEntity(
             syncState = syncState,
             baseServerStatus = dto.status,
             updatedLocallyAt = System.currentTimeMillis(),
-            lastServerAt = lastServerAt
+            lastServerAt = lastServerAt,
+            picUnlisted = dto.picUnlisted
         )
     }
 }

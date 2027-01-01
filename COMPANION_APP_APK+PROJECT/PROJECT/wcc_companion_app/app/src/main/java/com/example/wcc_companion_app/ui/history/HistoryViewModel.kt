@@ -40,6 +40,8 @@ class HistoryViewModel @Inject constructor(
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
 
+    private var _lastServerClosed: List<TicketDto> = emptyList()
+
     init {
         loadHistory()
         // Keep offline-closed tickets visible in History as soon as local status flips.
@@ -50,8 +52,6 @@ class HistoryViewModel @Inject constructor(
             }
         }
     }
-
-    private var _lastServerClosed: List<TicketDto> = emptyList()
 
     fun setFilter(mode: HistoryFilter) {
         _filter.value = mode
@@ -89,11 +89,11 @@ class HistoryViewModel @Inject constructor(
         }
     }
 
-    private fun mergeClosed(server: List<TicketDto>, local: List<TicketDto>) {
+    private fun mergeClosed(server: List<TicketDto>?, local: List<TicketDto>?) {
         val byId = LinkedHashMap<String, TicketDto>()
         // Local first so just-closed offline events surface, then server fills rest.
-        local.forEach { byId[it.ticket_id] = it }
-        server.forEach { byId.putIfAbsent(it.ticket_id, it) }
+        local?.forEach { byId[it.ticket_id] = it }
+        server?.forEach { byId.putIfAbsent(it.ticket_id, it) }
         _closedTickets.value = sortClosedEvents(byId.values.toList())
         rebuild()
     }

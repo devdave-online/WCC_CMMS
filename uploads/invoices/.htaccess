@@ -1,0 +1,3 @@
+# Supplier invoices: NOTHING here is served - /_logi/po_invoice.php reads them for whoever may see the order.
+Require all denied
+Options -ExecCGI -Indexes

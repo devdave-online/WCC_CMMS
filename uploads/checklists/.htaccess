@@ -1,0 +1,3 @@
+# Work-order checklist photos: NOTHING here is served - /_maint/wo_photo.php reads them for whoever may see work orders.
+Require all denied
+Options -ExecCGI -Indexes

@@ -1,11 +1,11 @@
 # WCC Companion — Styling Design Standards
 
 **Sole author:** Project owner  
-**Status:** LOCKED baseline (user-approved design)  
-**Captured:** 2026-07-26 · still authoritative for Open Beta 1.0.0  
-**Rollback target:** Prefer this document + the code paths listed under *Source of truth* when UI drifts.
+**Status:** LOCKED baseline (user-approved design, CA-27 "visual upgrade")  
+**Captured:** 2026-10-22 · replaces the 2026-07-26 baseline  
+**Rollback target:** this document + the code paths under *Source of truth* when UI drifts.
 
-Agents **must** read this before changing rail cards, chips, search strip, orbiter, or detail modals. Do not “improve” spacing/sizes without re-checking against these rules.
+Agents **must** read this before changing any screen, card, panel, dialog, top bar, text or animation. The look is the project owner's own ("our style is unique and solid … polish it, don't copy anyone"): no app, web page or design system is copied. Do not "improve" sizes, colours or motion without re-checking against these rules.
 
 ---
 
@@ -13,209 +13,145 @@ Agents **must** read this before changing rail cards, chips, search strip, orbit
 
 | Area | Path |
 |------|------|
-| Global tokens | `app/.../ui/theme/DesignTokens.kt` → `WccTokens` |
-| Per-rail styles + hosts | `app/.../ui/rails/RailContainers.kt` |
-| Carousel / safe band | `app/.../ui/components/MmmLayout.kt` |
-| Search strip | `app/.../ui/components/RailFilterBar.kt` → `RailFilterStrip` |
-| Action dock | `app/.../ui/components/OrbiterMenu.kt` |
-| Detail modals | `app/.../ui/components/WccComponents.kt` → `WccDetailModal`, `WccDetailInfoRow`, `WccDetailHeader` |
-| Sticky CTAs | `WccStickyActionBar` in `WccComponents.kt` |
-
-**Six rails (independent — never share one “god” chip size):**
-
-1. Tickets → `TicketRailStyle` / `TicketRailContainer`  
-2. Work Orders → `WorkOrderRailStyle` / `WorkOrderRailContainer`  
-3. Equipment → `EquipmentRailStyle` / `EquipmentRailContainer`  
-4. Toolings → `ToolingRailStyle` / `ToolingRailContainer`  
-5. Inventory → `InventoryRailStyle` / `InventoryRailContainer`  
-6. History → `HistoryRailStyle` / `HistoryRailContainer`  
-
-Host wiring: `MainActivity.kt` → `MmmLayout` `itemContent` dispatches only to these containers.
+| Glass surfaces, canvas, palette helpers | `app/.../ui/theme/Glass.kt` → `WccGlass`, `WccCanvas`, `glassSurface`, `glassControl`, `toneText`, `LocalWccScale` |
+| Status colours (every module) | `ui/theme/WccStatus.kt` → `WccStatus` (+ `Color.kt` `TicketStatus*`) |
+| Typography + text style choice | `ui/theme/Type.kt` → `WccType` / `LocalWccType`; `ui/theme/AppearancePrefs.kt` → `TypeStyle` |
+| Motion tokens | `ui/theme/Motion.kt` → `WccMotion` |
+| Theme / system bars | `ui/theme/Theme.kt` |
+| Small parts | `ui/components/WccGlassKit.kt` → `WccPill`, `WccEyebrow`, `WccTileLabel`, `WccFactGrid`, `WccHeroIcon`, `WccIconTile`, `pressScale` |
+| Rail cards | `ui/components/WccHeroCard.kt` → `HeroModel`, `HeroCard`, `HeroCardLandscape`; `ui/components/RailItemScaffold.kt` |
+| Card actions | `ui/components/OrbiterMenu.kt` |
+| Main menu | `ui/components/MmmLayout.kt` (discs, title + live line, assemble), `ui/rails/RailLive.kt` |
+| Top bar | `ui/components/WccTopBar.kt` |
+| Panels | `ui/panels/PanelScaffold.kt` → `PanelScaffold`, `PanelCard`, `PanelRow`, `PanelEmpty`; `StatTile` in `MyShiftPanel.kt` |
+| Sheets and dialogs | `ui/components/WccComponents.kt` → `WccDetailModal`, `WccDetailHeader`, `WccDetailInfoRow`; `WccConfirmDialog.kt` |
+| Tall forms (CA-49) | `ui/components/WccFormKit.kt` → `WccFormSheet`, `WccFormSection`, `WccFormDropdown`, `WccFormChoice`, `WccFormAction`, `WccFormError`, `WccQtyStepper`; short forms `ui/ppr/WorkBlockScreen.kt` → `WbSheet`, `WbButtons`, `wbFieldColors` |
+| Brand intro / sign-in | `ui/components/BrandIntro.kt`, `ui/auth/LoginScreen.kt`, `res/values(-v31)/themes.xml` |
+| Navigation guide | `ui/components/GestureCoachDialog.kt` → `NavGuide` |
+| Texts (all languages) | `tools/locale/modules/en.json` (+ `<loc>.json`) → `tools/gen_locale_strings.py` → `res/values*/strings.xml`; read with `ModuleText.s(R.string.key, args)` |
 
 ---
 
-## 2. Design language
+## 2. Design language (the project owner's picks)
 
-- **Glassmorphism:** translucent `Surface` (~0.4–0.55 alpha on rail cards; ~0.97–0.98 on modals), thin `BorderStroke` with primary/status alpha — not solid Material Cards.
-- **Industrial / glove-friendly:** primary actions ≥ 48 dp touch; orbiter uses **64 dp** buttons (`WccTokens.orbiterButton`).
-- **8 dp grid:** prefer 8 / 12 / 16 / 24 dp. Chip gap **12 dp** (allowed band 10–15 dp).
-- **Material 3 alignment (adapted):**
-  - Min touch target **48 dp**
-  - Search bar height **56 dp** (`WccTokens.searchBarHeight`)
-  - Standard FAB is 56 dp; we use **64 dp** for floor actions
-
----
-
-## 3. Portrait item stack (LOCKED — Tickets / WO / History)
-
-These rails have **no** search strip. Layout must **not** stretch empty glass.
-
-```
-[ shrinked category icons ]          ← MmmLayout warp (outside item)
-           ↓
-[ glass CARD: icon + title + body + CHIPS inside ]
-           ↓  chipGap (12 dp)
-[ orbiter action buttons ]
-           ↓
-[ system nav — navigationBarsPadding on safe band ]
-```
-
-### Rules
-
-1. **Chips live inside the card**, at the bottom of the card content — not floating orphans between card and orbiter.
-2. **Internal card spacing:** `Arrangement.spacedBy(chipGap)` (12 dp) between icon, text blocks, and chip row.
-3. **Between card and orbiter:** exactly `Spacer(chipGap)` = **12 dp**.
-4. **Card is wrap-content** (`stretchCard = false`). Do not `weight(1f)` the card to fill the screen — that recreates the “huge empty glass” bug.
-5. **Stack is vertically centered** in the safe band (`Arrangement.Center` on the column; MmmLayout uses `Alignment.Center` when `hasFilter == false`).
-6. **Restore full chip content:** icons/emoji on chips (priority `!`, overdue `⚠️`, schedule icon, equip `⚙️`, status labels). Do not strip chips down to text-only unless the rail style explicitly says so.
-
-### Tickets chips (inside card)
-
-- Status chip (OPEN / PENDING / HOLD / …) with status color  
-- Priority chip (NORMAL / HIGH / …) with `PriorityHigh` icon when high/critical  
-
-### Work Order chips (inside card)
-
-- Equipment chip (⚙️ + name)  
-- Status chip (OVERDUE / SCHEDULED / …)  
-- Date chip (schedule icon + date)  
-
-### History
-
-- Filter card: Events + Work Orders buttons **inside** the glass card  
-- Event/WO cards: status chip (CLOSED / COMPLETED) **inside** card; then 12 dp; then orbiter  
+| Topic | Rule |
+|-------|------|
+| Surfaces | **Glass edge**: translucent fill, a 1 dp top-to-bottom gradient edge, a soft shadow, a faint radial glow in the card's status hue from the top-left. Always `glassSurface` / `glassControl`, never a stock `Card`/`Surface` look. |
+| Icons | **Rounded** (`Icons.Rounded.*`) everywhere. |
+| Light mode | **Brighter**: canvas `#F6F8FC → #E7EDF5`; system bars take the canvas's top / drawn bottom colour (`WccCanvas.top`, `barBottom`) — no bands. Dark canvas `#0A0F1D → #1E293B`. |
+| Typography | User choice in Profile: **Inter** (default, `res/font/inter_*`), Roboto refined, Roboto Black (the original). Always a `LocalWccType` style; no raw `fontSize`/`FontWeight` in new UI. |
+| Status colours | One palette for all modules = the CMMS hues (`WccStatus`): red EF4444, orange EA580C, amber F59E0B, green 22C55E, sky 0EA5E9, blue 3B82F6, grey 6B7280, violet 8B5CF6. Text in light mode via `toneText`. A module card's hue comes from `WccStatus.forWord(entry.status ?: badge)`; no status = the module accent. |
+| Glove-friendly | Touch targets ≥ 48 dp; action pills 56 dp tall; segmented controls 52 dp. |
+| Human-centric | Every action is labelled ("labeled but keep visual style … human centric design across the whole compapp"). Nothing looks disabled unless it is. |
 
 ---
 
-## 4. Portrait item stack (Equipment / Toolings / Inventory)
+## 3. Screens and components
 
-These rails **have** a search strip.
+### Top bar — "Calm"
+Module chip (accent ring, hold 1.5 s = fast switch) · one **status pill** (Live / Syncing / Conflict · n / Offline · n unsynced, plus `FH n%`; FH hides first when space is short; tap = today's Live behaviour) · help (?) · theme · initials. Language lives in Profile. `TopBarChipRow` keeps the buttons' room; the pill ellipsizes only if alone too wide.
 
-```
-[ shrinked category icons ]
-           ↓
-[ search strip — 56 dp height, top ~200 dp ]
-           ↓  ~12 dp
-[ glass CARD fills remaining band (stretch) ]
-  content + chips centered inside card
-           ↓  12 dp
-[ orbiter ]
-```
+### Main menu — "Title + live line"
+Glass discs (accent glow + ring that strengthens with focus); title under the focused disc + one live line from data the rails already hold (`RailLive`). Titles never break inside a word: one word stays on one line, several words wrap to two, both shrink to fit (14 sp min). Breathe 1.025 over 2.6 s, in the layer.
 
-### Rules
+### Rail cards — "Hero, refined"
+`HeroModel` → status pills on top (status left, priority/category right), hero icon 64 dp, mono ID, title (the machine / the job), body (3 lines), then **facts grid** (label/value, 2 columns phone, 3 tablet) or module **stats tiles** / **lines**, caption, footer. Module cards use the same layout as CMMS cards.  
+Stat tile labels use `WccTileLabel` (wrap at spaces, shrink to 8 sp, never "DATENS…"); tiles in a row share one height (`IntrinsicSize.Min`), figures top-aligned.
 
-1. `hasItemFilterBar` true for equipment / toolings / inventory only.
-2. Search: `portraitSearchTop = 200.dp`, height = `WccTokens.searchBarHeight` (56 dp).
-3. Item band top ≈ searchTop + 56 + 12.
-4. Card **may** stretch (`stretchCard = true`, `weight(1f)`) so content fills under the search strip without a dead void under the card.
-5. Chips stay **inside** the card; chip tokens come from that rail’s `*RailStyle` only.
+### Card actions — "Labelled"
+Under the card, no container bubble: the **first action is a labelled pill in the module colour** (icon + text inside, 56 dp), any further action is a **labelled glass pill** with its icon tinted by meaning. Space stays reserved when the card is not focused (fade + 8 dp drop in the layer), so cards never jump.
 
----
+### Layout
+- Tablet: text and targets ×1.12 (`LocalWccScale`), **wide card**: portrait item spacing `(w × 0.7375).coerceIn(320, 590)`, card width = slot − 50 (phone slot − 16), panels max 640 dp centred.
+- Landscape: **card under the bars** (`HeroCardLandscape`), rail inset 112 dp, spacing 172 (phone) / 224 (tablet).
 
-## 5. Chip tokens (baseline values)
+### Panels (My Shift, Search, module panels)
+`PanelScaffold` (title, subtitle, glass swipe hint), `PanelCard` (eyebrow title; "(n)" becomes a count pill), `PanelRow` (title, mono id, subtitle, status dot, trailing), `StatTile`. Search = glass pill field + filled scan circle in the module colour — the same in every module.
 
-Tune only in `RailContainers.kt`. Do not hardcode one-off paddings in items unless matching these.
+### Sheets and dialogs
+`WccDetailModal` grows from the tapped card (`DetailOrigin`), scrim, grabber, "Back or tap outside to close" hint; content-sized, tablet max 640 dp. Yes/no questions use `WccConfirmDialog` (glass card, two labelled pills; red for destructive). The Navigation guide, beta disclaimer and pairing screen use the same glass card.  
+Tall forms (take-over, hold, close-out, ticket details, work order, scan result) are a `WccFormSheet`: header, their own scroll, sticky actions under it. Text fields are outlined with no fill (`wbFieldColors`): a filled field shows a darker notch behind its floating label. Chips wrap to the next line, they are never cut at an edge. Short forms (Hold, Close-out, Work order, Scan result) are only as tall as their content; in landscape the header scrolls and only the actions stay fixed. Pill buttons use `WccButtonLabel`, short titles `WccShortTitle`: one line that steps down to fit.
 
-| Rail | chipPadH × V | chipFont | chipRadius | chipHeight | chipBorder | chipGap | stretchCard |
-|------|--------------|----------|------------|------------|------------|---------|-------------|
-| Tickets | 16 × 14 | 16 sp | 16 dp | **72 dp** | **3 dp** | **12 dp** | false |
-| Work Orders | 16 × 12 | 14 sp | 16 dp | **56 dp** | **3 dp** | **12 dp** | false |
-| Equipment | 14 × 8 | 12 sp | 12 dp | (content) | 2 dp | (internal) | true |
-| Toolings | 14 × 8 | 12 sp | 12 dp | (content) | 2 dp | (internal) | true |
-| Inventory | 16 × 9 | 13 sp | 12 dp | (content) | 2 dp | (internal) | true |
-| History | 16 × 12 | 14 sp | 16 dp | **56 dp** | **3 dp** | **12 dp** | false |
+### Profile
+Glass hero (initials avatar, name, **server account name**, badge, role pill) · glass cards with eyebrow titles · Appearance card (Text style tiles, Language, How to navigate) · settings rows (`SettingRow`: tinted icon tile, title, subtitle, control) · Sign Out as a red-tinted pill.
 
-Chip text: always `maxLines = 1` + `TextOverflow.Ellipsis` where length can grow.
-
-**Chip borders fill the card width** (not hug-content pills floating in empty space):
-- Single chip → `Modifier.fillMaxWidth()` (+ fixed `chipHeight` when set)
-- Two chips in a row → each `Modifier.weight(1f).fillMaxHeight()` with `chipGap` between
-- Border stroke **3 dp** on Tickets / WO / History (beefy chips); **2 dp** on equip rails
-- Prefer showing the **initial info batch** in the chip (icons + label); only truncate with ellipsis when the full-width border still cannot fit
-- Do **not** stretch empty glass on Tickets/WO/History to fake taller chips — use `chipHeight` instead
+### Navigation help — CA-07
+No Back-gesture edge reservation. The "How to navigate" guide (orientation-aware steps) opens **once by itself** after the first sign-in, and from ? and Profile at any time.
 
 ---
 
-## 6. Global action / chrome tokens
+## 4. Motion — "Polished" (`WccMotion`)
 
-| Token | Value | Use |
-|-------|-------|-----|
-| `WccTokens.touchMin` | 48 dp | Min interactive target |
-| `WccTokens.orbiterButton` | 64 dp | Orbiter filled icon buttons |
-| `WccTokens.orbiterIcon` | 28 dp | Icon inside orbiter |
-| `WccTokens.searchBarHeight` | 56 dp | Rail filter strip |
-| Orbiter row spacing | 12 dp | Between buttons |
-| Card radius (portrait) | ~28 dp | Rail cards |
-| Modal radius | `radiusXxl` (28 dp) | Detail sheets |
+| Moment | Rule |
+|--------|------|
+| Cold start / sign-in | **Brand intro**: navy splash (values-v31) → live orb → the menu assembles from the focused disc outwards (760 ms), or the sign-in card rises. Sign-in names its steps, says "Welcome, <name>" in green, shakes on a wrong password. |
+| Module change | **Glide**: step-back (180 ms) → new module's discs assemble (620 ms), chip code rolls, background crossfades. No animated colour scheme. |
+| Cards | enter 300 ms (rise 24 dp), exit 200 ms; press scale 0.96. |
+| Panels | in 340 / out 240 ms, emphasized easing. |
+| Sheets | grow 340 ms, content after 120 ms. |
 
 ---
 
-## 7. Detail / filter modals (sub-menus)
+## 5. Texts and languages (CA-17)
 
-Use **`WccDetailModal`** for Equipment, Tooling, Part, History detail, and filter setup.
-
-### Rules
-
-1. **Content-sized sheet** — `wrapContentHeight` + `heightIn(max ≈ 86% screen)`.  
-   **Never** force `fillMaxHeight(0.9f)` with sparse fields (causes empty black voids — rejected in QA).
-2. **Full-bleed scrim** at ~**0.78** black alpha, covering status + nav; underlay orbiter must not look “live”.
-3. Dismiss: **Back / tap scrim** — no header X on standard detail sheets.
-4. Dense rows: **`WccDetailInfoRow`** with dividers; header via **`WccDetailHeader`**.
-5. Sticky CTAs (takeover / closeout / WO complete): **`WccStickyActionBar`** with `navigationBarsPadding`; validation errors **above** the dock, never under it.
-6. Forms: `imePadding()` + scroll so keyboard does not bury fields.
+1. **No hard-coded user-facing text.** Add the English to `tools/locale/modules/en.json` (`mod_*` module texts, `ui_*` app texts), run `python tools/gen_locale_strings.py`, read with `ModuleText.s(R.string.key, args)` (or `stringResource`). Never hand-edit `strings.xml`.
+2. Placeholders are positional (`%1$s`, `%1$d`); version codes go in as `%s` (ASCII digits).
+3. Status and priority codes (tickets, work orders, toolings) are keys, not text (CA-50, David, 3 Nov 2026): what is shown comes from `StatusWords`, colours and logic read the language-free code, and a code the app does not know is shown as it came. Other server values (tiers, roles, names) and the server's own sentences are shown as data, never translated. Choices the server must receive in English (fault types, hold reasons, PPCL shifts) keep the English as the value sent; only the word shown is a key.
+   Sentences saved with queued work stay English in the phone's database and are translated where they are shown (`QueueText.show`, CA-51), so an item queued before an update or a language change reads right too: a new one needs its row in `QueueText.SENTENCES` (`QueueTextTest` compares it with the sender and with `en.json`). Anything said once and not saved reads `ModuleText.s` at the source.
+4. Layout must survive long languages (German, Tamil) and right-to-left (Arabic): shrink or wrap, never cut a word.
+   Right-to-left (CA-49): every `WccType` style takes its direction from its own text (`TextDirection.Content`), `mono` is always left-to-right, and `ModuleText` isolates data arguments in RTL languages. Don't use `type.mono` on a box wider than its text (`weight`, `fillMaxWidth`): it would sit on the wrong side. A date or code shown alone goes through `ModuleText.data()`, and so does every piece of data in a line joined with " · " that can start with a translated word: in Arabic "3-Axis Machining" turned into "Axis Machining-3" the moment the status before it was translated (CA-50).
+   Pills and card buttons step down before a word is cut (`WccPill`, `WccButtonLabel`, CA-50). Two card buttons share the row by `buttonSplit`: whole when they fit, else both words shrink together. A status keeps its width beside a neutral pill (`statusFirstSplit`), because the card's facts repeat that one. Capitals go through `capitals()` in composables, so Turkish keeps its dotted İ. A panel row's subtitle is one line; when the end of it must stay readable, as with a certificate's state and date, give it `subtitleLines = 2`.
+5. Unit tests that hit texts call `EnglishModuleText.install()`.
 
 ---
 
-## 8. Performance (do not regress)
+## 6. Performance (CA-28 — do not regress; target 120 Hz)
 
-1. **Item virtualization:** compose only focus ±2 cards in `MmmLayout`.
-2. **Category virtualization:** compose only focus ±2 category icons.
-3. **One shared** `rememberInfiniteTransition` for category “breathe” — never one infinite transition per icon in a loop.
-4. Prefer `key(index)` on virtualized item content.
-5. Avoid N full-height expensive layouts when wrap-content is the rail standard (Tickets/WO/History).
+1. Animated values are read only in `graphicsLayer {}`, `offset {}` or draw lambdas — never in composition.
+2. Virtualize: compose only focus ±2 cards and ±2 discs; one shared infinite transition for the breathe, running only while visible.
+3. Keep rail-card shadows small; no per-frame shadow or size changes.
+4. Finger-less animations hold the high refresh rate with `HighRefreshWhile(active)`.
+5. Custom `Layout`s give explicit intrinsics (an unbounded measure crashed the top bar once).
+
+Reference numbers (phone, benchmark build, 2026-10-21): cold start ≈ 0.2 s to the first screen, ~120 fps, ≈ 0.2 % janky frames.
 
 ---
 
-## 9. Anti-patterns (explicitly rejected)
+## 7. Anti-patterns (explicitly rejected)
 
 | Do not | Why |
 |--------|-----|
-| Stretch empty glass on Tickets/WO/History | Huge dead void under content |
-| Float chips between card and orbiter as orphans | “Ugly”; loses glass grouping |
-| Strip chip icons/emoji | Incomplete, low information density |
-| One shared chip size for all rails | Breaks per-segment tuning |
-| `fillMaxHeight(0.9)` detail modals with 5–7 fields | Empty modal body |
-| Light scrim that leaves orbiter fully readable | Fake modal; mis-taps |
-| Double `navigationBarsPadding` on orbiter + parent | Pushes content off-screen |
-| Per-category infinite breathe animations | Perf jank |
+| Stock Material dialogs / cards / filled grey buttons | Off-style; the grey Hold disc in a bubble was rejected ("ugly hold button") |
+| Module screens styled differently from CMMS | Rejected ("inconsistencies between cmms style and other modules styles") |
+| Per-module status colours | One meaning = one colour |
+| Unlabelled icon-only actions | Not human-centric |
+| Hard-coded English | Breaks 33 languages |
+| Cutting a word with an ellipsis or a mid-word break | Breaks long and joined scripts |
+| Reading animated state in composition | Recomposes every frame (jank) |
+| Copying another app's or the web's look | The style is the project owner's own |
 
 ---
 
-## 10. Rollback checklist
+## 8. Rollback checklist
 
-If UI “feels wrong” again:
-
-1. Open this file + `RailContainers.kt` — restore token values to the table in §5.  
-2. Confirm Tickets/WO/History portrait stack matches §3 (chips **inside** card, 12 dp to orbiter).  
-3. Confirm Equip/Toolings/Inv still use search band + stretch (§4).  
-4. Confirm modals use `WccDetailModal` (§7).  
-5. Confirm virtualization + single breathe (§8).  
-6. Reference screenshots (optional): `qa_shots/drive/` from the approved session.
+1. Open this file and the paths in §1.
+2. Surfaces glass (§2), status colours from `WccStatus`, icons Rounded, `LocalWccType` styles.
+3. Cards: pills on top, Hero layout, labelled pill actions (§3).
+4. Texts from `en.json` (§5); performance rules (§6).
+5. Reference screenshots: the CA-27 emulator set (light/dark, landscape, tablet, German, Arabic).
 
 ---
 
-## 11. Change policy
+## 9. Change policy
 
-- **Allowed without re-lock:** bug fixes that preserve these ratios; new fields on detail sheets; backend wiring.  
-- **Requires user visual OK:** any change to chipGap, stretchCard, search top/height, orbiter size, or modal sizing model.  
-- When locking a new baseline, update the **Captured** date at the top of this file and the token table in §5.
+- **Allowed without re-lock:** bug fixes that keep these rules; new texts through §5; new fields on sheets; backend wiring.
+- **Requires the project owner's visual OK:** any change to surfaces, palette, typography choices, card or action layout, motion timings, top bar or menu structure.
+- When locking a new baseline, update the **Captured** date at the top.
 
 ---
 
 *End of locked styling baseline.*
 
-
 ---
 
 **Sole author: Project owner**
-

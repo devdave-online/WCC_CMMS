@@ -1,5 +1,7 @@
 package com.example.wcc_companion_app.ui.inventory
 
+import com.example.wcc_companion_app.R
+import com.example.wcc_companion_app.ui.modules.ModuleText
 import androidx.compose.ui.graphics.Color
 import com.example.wcc_companion_app.data.remote.models.InventoryPartDto
 
@@ -8,15 +10,17 @@ import com.example.wcc_companion_app.data.remote.models.InventoryPartDto
  * that needs a join the list API does not return). Precedence matches web.
  */
 enum class StockState(
-    val label: String,
+    private val labelRes: Int,
     val color: Color
 ) {
-    HEALTHY("Healthy", Color(0xFF10B981)),
-    APPROACHING("Low — approaching minimum", Color(0xFFF59E0B)),
-    REORDER("At/below minimum — reorder", Color(0xFFEF4444)),
-    NO_VENDOR("Below minimum — no supplier set", Color(0xFFEF4444)),
-    OUT("Out of stock", Color(0xFFEF4444)),
-    OBSOLETE("Obsolete — do not reorder", Color(0xFF6B7280))
+    HEALTHY(R.string.ui_stock_healthy, Color(0xFF10B981)),
+    APPROACHING(R.string.ui_stock_approaching, Color(0xFFF59E0B)),
+    REORDER(R.string.ui_stock_reorder, Color(0xFFEF4444)),
+    NO_VENDOR(R.string.ui_stock_no_vendor, Color(0xFFEF4444)),
+    OUT(R.string.ui_card_stock_out_of_stock, Color(0xFFEF4444)),
+    OBSOLETE(R.string.ui_stock_obsolete, Color(0xFF6B7280));
+
+    val label: String get() = ModuleText.s(labelRes)
 }
 
 fun classifyStock(part: InventoryPartDto, warnPct: Int = 25): StockState {

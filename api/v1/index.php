@@ -5,6 +5,7 @@
  */
 
 require_once __DIR__ . '/bootstrap.php';
+$pdo = get_wcc_db_connection();   // explicit: inc/db.php also sets it as an include side effect
 
 api_authenticate();
 
@@ -26,12 +27,12 @@ if (empty($resource)) {
     api_response(true, [
         'version' => '1.1',
         'resources' => [
-            'users', 'roles', 'equipment', 'toolings', 'production-lines', 'tickets', 'ticket-actions', 'work-orders',
+            'users', 'roles', 'equipment', 'equipment-categories', 'toolings', 'production-lines', 'tickets', 'ticket-actions', 'work-orders',
             'inventory', 'vendors', 'purchase-orders', 'purchase-requests',
             'stats', 'audit', 'api-keys', 'ai-context', 'me'
         ],
-        'note' => 'Use X-API-Key header or Basic Auth. See /rest_api_core.md for details. Toolings: /toolings, /toolings/{id}/bom, /toolings/{id}/documents.',
-        'docs' => '/rest_api_core.md'
+        'note' => 'Use X-API-Key header or Basic Auth. Toolings: /toolings, /toolings/{id}/bom, /toolings/{id}/documents.',
+        'docs' => 'api/REST.md in the program folder on the server (the web server does not serve it)'
     ]);
 }
 
@@ -45,6 +46,11 @@ switch ($resource) {
     case 'equipment':
         require __DIR__ . '/resources/equipment.php';
         handle_equipment($method, $id, $input);
+        break;
+
+    case 'equipment-categories':   /* OP-109 */
+        require __DIR__ . '/resources/equipment_categories.php';
+        handle_equipment_categories($method, $id, $input);
         break;
 
     case 'toolings':
@@ -102,11 +108,15 @@ switch ($resource) {
         // Simple API key management: POST /api-keys?user_id=XX to generate
         if ($method === 'POST') {
             require_api_perm('manage_users');
-            $userId = $_GET['user_id'] ?? $id;
-            if (!$userId) api_error('user_id required');
-            require __DIR__ . '/resources/users.php';
-            $key = generate_api_key_for_user($userId);
-            api_response(true, ['api_key' => $key, 'user_id' => $userId], 'API key generated');
+            $userId = (int)($_GET['user_id'] ?? $id);
+            if ($userId <= 0) api_error('user_id required');
+            /* the one issuing function the People page and Agent Access use: WCC-<id>-<hex>, stored
+               ENCRYPTED, audited. This route used to store 64 raw hex characters in clear - a shape the
+               sign-in cannot match, so it destroyed the account's working key (2026-10-12). */
+            require_once __DIR__ . '/../../inc/crypto.php';
+            $key = wcc_issue_api_key($pdo, $userId);
+            if ($key === null) api_error('User not found, or keys cannot be encrypted on this installation', 404);
+            api_response(true, ['api_key' => $key, 'user_id' => $userId], 'API key generated; it is shown only once', 201);
         } else {
             api_error('Only POST supported for api-keys', 405);
         }
@@ -128,7 +138,7 @@ switch ($resource) {
         $uid = $user['user_id'];
         
         // Fetch full user record
-        $stmt = $pdo->prepare("SELECT user_id, username, badge_number, role_level, email, full_name, status, created_at, last_login FROM users WHERE user_id = ?");
+        $stmt = $pdo->prepare("SELECT user_id, username, badge_number, role_level, email, full_name, status, created_at, last_login, permissions_json FROM users WHERE user_id = ?");
         $stmt->execute([$uid]);
         $fullUser = $stmt->fetch(PDO::FETCH_ASSOC) ?: $user;
         
@@ -169,7 +179,7 @@ switch ($resource) {
         $asPicCount = $asPic->fetchColumn();
 
         // Interventions = real wrench actions. Exclude COMPANION_DEMO_SEED rows used only
-        // to exercise gamified proficiency hours so demo data does not fake KPIs.
+        // by the companion demo, so demo data does not fake KPIs.
         $totalInterventions = $pdo->prepare(
             "SELECT COUNT(*) FROM ticket_actions
              WHERE tech_name IN ($aliasSlots)
@@ -212,6 +222,14 @@ switch ($resource) {
             'role'          => 'L' . $__lvl . ' — ' . $__roleName,   // e.g. "L4 — Admin"
             'role_name'     => $__roleName,                          // unformatted, for the app to style itself
             'role_level'    => $fullUser['role_level'],
+            /* X-11 (2026-10-21): the permissions this account holds, resolved as every page resolves them (role plus
+               personal exceptions), so the app can hide what the account cannot do - e.g. Close without
+               closeout_tickets (OP-65) - instead of guessing from a role name a custom role can carry. */
+            'permissions'   => (static function (array $u): array {
+                $granted = array_keys(array_filter(wcc_get_permissions((int)($u['role_level'] ?? 0), $u['permissions_json'] ?? null)));
+                sort($granted);
+                return $granted;
+            })($fullUser),
             'email'         => $fullUser['email'],
             'status'        => $fullUser['status'],
             'last_login'    => $fullUser['last_login'],

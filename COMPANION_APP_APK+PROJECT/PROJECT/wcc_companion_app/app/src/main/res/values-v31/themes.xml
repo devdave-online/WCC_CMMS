@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+
+    <!-- CA-27 "Brand intro" (Android 12+): the system splash is navy with the launcher's orb (its
+         foreground only, no black disc); the app's first frame continues it on the same navy. -->
+    <style name="Theme.Wcc_companion_app" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/wcc_splash</item>
+        <item name="android:windowSplashScreenBackground">@color/wcc_splash</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
+    </style>
+</resources>

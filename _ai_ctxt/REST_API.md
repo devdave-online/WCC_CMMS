@@ -1,48 +1,59 @@
-# REST API for WCC
+# Talking to WCC from outside
 
-**Base**: `/api/v1/`
+`api/REST.md` is the full reference; this is the way in. All addresses are on the plant's own server.
 
-**Full documentation**: See `rest_api_core.md` in project root (always the authoritative source).
+## Signing in
 
-## Quick Start for Agents
-- Authentication: `X-API-Key` header (preferred) or Basic Auth.
-- All responses: `{ "success": bool, "data": ..., "message": "...", "meta": {...}, "timestamp": "..." }`
-- Use pagination: `?page=1&per_page=20`
-- Most list endpoints support relevant filters.
+Make an account for the program in **People & Competence → Agent access** (role System Agent) and give it only the
+permissions it needs. Its key is shown once: `WCC-<user id>-<hex>`. Send it with every request:
 
-## Core Resources (as of OB1.0.0)
-- /users
-- /roles
-- /equipment
-- **/toolings** — full CRUD (soft-delete), filters `search`, `barcode`, `asset_tag`, `tooling_code`, `category`, `status`, `linked_equip_id`
-  - `/toolings/{id}/bom` — GET list; POST `{part_id, quantity?, notes?}`; PUT/DELETE `/bom/{bom_id}`
-  - `/toolings/{id}/documents` — GET list; POST metadata `{doc_title, file_path, doc_type?}`; DELETE `/documents/{doc_id}`
-  - Perms: `view_toolings` / `manage_toolings`
-  - Multipart file upload stays on web `/api/upload_document.php` (entity=tooling); companion list stays on `/api/companion/toolings.php`
-- /production-lines
-- /tickets
-- /ticket-actions
-- /work-orders
-- /inventory
-- /vendors
-- /purchase-orders (lifecycle; approve vs fulfill perms)
-- /purchase-requests (same `purchase_orders` table as web PR UI — not a separate table)
-- /stats?type=overview | ?type=kpi
-- /audit
-- /api-keys (POST to generate)
-- /me
+```http
+GET /api/v1/me
+X-API-Key: WCC-12-...
+```
 
-See the main `rest_api_core.md` for exact parameters, permissions, and examples.
+`/api/v1/` also accepts HTTP Basic and the token of a paired phone. Production Performance and Process Parameters have
+keys of their own (made on each module's **Integrations** page), which never hold an administrator's permissions. A
+browser's session cookie works too, and then every change needs the CSRF token.
 
-## Usage for AI Agents
-When an agent needs live data:
-1. Call the appropriate GET endpoint.
-2. Use the returned data instead of guessing from code.
-3. For mutations, respect RBAC (the API will return 403 if permission missing).
+## The answer
 
-The API is the recommended way for agents to interact with current application state.
+`/api/v1/` answers `{success, data, message, timestamp, meta?}`. Lists take `page` and `per_page` (at most 100). 401 = not
+signed in, 403 = no permission, 404 = not there, 409 = in conflict with something (an open ticket on that machine), 422 =
+the input is not valid.
 
-## AI-Specific Endpoint
-- `GET /ai-context` returns links + optional `context_json` and live data.
-- `GET /ai-context?section=CONVENTIONS` returns full markdown for a section.
-- `GET /ai-context?live=1` returns safe live counts/samples + the context_json.
+The module APIs answer `{status, apiVersion, ...}`.
+
+## Maintenance: `/api/v1/<resource>`
+
+| Resource | Read needs | Change needs |
+|---|---|---|
+| `me` | any account | |
+| `tickets` | `view_tickets` | `create_tickets`, `takeover_tickets`, `closeout_tickets` |
+| `ticket-actions` | `view_tickets` | `takeover_tickets` |
+| `work-orders` | `view_work_orders` | `manage_settings` to make one, `manage_work_orders` to change one |
+| `equipment` | `view_equipment` | `manage_equipment` |
+| `equipment-categories` | `view_equipment` | |
+| `toolings`, with `/{id}/bom` and `/{id}/documents` | `view_toolings` | `manage_toolings` |
+| `production-lines` | `view_production_lines` | `manage_production_lines` |
+| `inventory` | `view_inventory` | `manage_inventory` |
+| `vendors` | `view_vendors` | `manage_vendors` |
+| `purchase-requests` | `view_purchase_requests` | `create_purchase_requests` |
+| `purchase-orders` | `view_purchase_requests` | see `api/REST.md` |
+| `users`, `roles` | `manage_users` | `manage_users` |
+| `api-keys` | | `manage_users` |
+| `stats` | `view_statistics` | |
+| `audit` | `view_history` | |
+| `ai-context` | `manage_settings` | |
+
+`GET /api/v1/` lists them. `ai-context` returns this briefing; `?section=KEY_FLOWS` returns one file, `?live=1` adds a few
+counts and sample rows from the database.
+
+## The modules
+
+`/api/ppr/v1/` and `/api/ppcl/v1/`, each described by its `openapi.json`. Accounts are not managed there but in People &
+Competence.
+
+## The phone app
+
+`api/companion/` and the JSON files in `api/` belong to the companion app. They are not a public API: they follow the app.

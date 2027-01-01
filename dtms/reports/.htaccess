@@ -1,0 +1,16 @@
+# Generated monthly maintenance reports are personal data.
+#
+# Same finding as reports/.htaccess, one directory later: until 2026-09-16 a saved report
+# was anonymously downloadable here - every ticket of the month with its fault description,
+# root cause and the technician's name. Filenames are "<Month>_<Year>_Report.html", so they
+# are guessable, not merely unlisted; a probe with no session fetched one with HTTP 200.
+#
+# Delivery goes through /_rpt/reports.php?file=..., which runs require_perm('view_statistics')
+# first and streams the file server-side - an HTTP deny here does not affect it.
+#
+# Deny the DIRECTORY, not the extension: the root .htaccess denylist covers .xls and .csv but
+# not .html, and a list only ever covers what someone remembered to add.
+Require all denied
+<IfModule !mod_authz_core.c>
+Deny from all
+</IfModule>

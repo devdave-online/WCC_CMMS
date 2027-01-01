@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/../inc/cli_only.php';  // locale diff tool, not an HTTP endpoint
 /**
  * Verify all wcc_locale_catalog locales (except en) match en.json keys.
  * Run: php lang/_check_missing.php

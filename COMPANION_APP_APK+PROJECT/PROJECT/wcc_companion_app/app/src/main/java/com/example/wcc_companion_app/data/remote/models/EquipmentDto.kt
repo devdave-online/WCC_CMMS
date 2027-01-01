@@ -19,5 +19,21 @@ data class EquipmentDto(
     val oem_serial: String?,
     val plant_name: String?,
     val line_name: String?,
-    val station_name: String?
+    val station_name: String?,
+    // CA-30 / OP-71 (api/v1 equipment rows, inc/ticket_backfill.php): the machine's override (null = the site's),
+    // the limit in force ("none" | "prev_close"), and its latest closed ticket
+    val start_limit: String? = null,
+    val start_limit_effective: String? = null,
+    val last_close: EquipmentLastCloseDto? = null,
+    // CA-39 / web DR-06: a placeholder holds a line slot until the real machine arrives (equipment.is_placeholder,
+    // the v1 list's SELECT *: 0 / 1). David 28 Oct: "placeholder is still a machine, just not fully registered".
+    val is_placeholder: Int? = null,
+) {
+    /** Not fully registered: shown as a machine, marked (CA-39). */
+    val isPlaceholder: Boolean get() = is_placeholder == 1
+}
+
+data class EquipmentLastCloseDto(
+    val ticket_id: String? = null,
+    val closed_at: String? = null,       // 'Y-m-d H:i:s', plant-local
 )

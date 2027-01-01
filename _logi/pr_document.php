@@ -1,16 +1,22 @@
 <?php
+
+
+require_once __DIR__ . '/../inc/i18n.php';   /* __() / __e() below - loaded here, not assumed */
+require_once __DIR__ . '/../inc/csp.php';   /* WCC_CN - the nonce this file's markup carries */
 include __DIR__ . '/../auth.php';
 require_once __DIR__ . '/../rbac.php';
 require_perm('approve_purchase_orders');
 
 if (!isset($_GET['po_id'])) {
-    die("No Document ID provided.");
+    wcc_user_error(__('logi.pr_document.no_id'), '', 400);
 }
 
-$po_id = (int)$_GET['po_id'];
+$po_id = (int)($_GET['po_id'] ?? 0);
 
 // Enterprise centralized DB (Phase 1 complete)
 require_once __DIR__ . '/../inc/db.php';
+require_once __DIR__ . '/../inc/install.php';   /* wcc_site_name() - the name the wizard recorded */
+require_once __DIR__ . '/../inc/currency.php';  /* OP-47: transaction / plant currency of the document */
 $pdo = get_wcc_db_connection();
 
 try {
@@ -25,11 +31,11 @@ try {
     $stmt->execute([$po_id]);
     $po = $stmt->fetch(PDO::FETCH_ASSOC);
     
-    if (!$po) die("Document not found.");
+    if (!$po) wcc_user_error(__('logi.pr_document.not_found'), '', 404);
     
     // Fetch Items
     $stmt = $pdo->prepare("
-        SELECT i.*, p.part_name, p.internal_code 
+        SELECT i.*, COALESCE(i.part_name, p.part_name) AS part_name, p.internal_code   -- DR-01: the name the line was raised with
         FROM po_items i
         LEFT JOIN inventory_parts p ON i.part_id = p.part_id
         WHERE i.po_id = ?
@@ -49,16 +55,18 @@ try {
     $logs = $stmt->fetchAll(PDO::FETCH_ASSOC);
     
 } catch (PDOException $e) {
-    die("DB Error.");
+    wcc_user_error(__('error.load.page'), $e->getMessage());
 }
+$siteName = wcc_site_name($pdo);
 ?>
 <!DOCTYPE html>
-<html lang="en">
+<html lang="<?= htmlspecialchars(wcc_locale(), ENT_QUOTES, 'UTF-8') ?>" dir="<?= wcc_locale_dir() ?>">
 <head>
+<?= wcc_csp_script_tag() ?>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta charset="UTF-8">
-    <title><?= htmlspecialchars($po['po_number']) ?> - PR Document</title>
-    <style>
+    <title><?= __e('logi.pr_document.title', ['po' => $po['po_number']]) ?></title>
+    <style nonce="<?= WCC_CN ?>">
         body { font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; background: #fff; color: #000; margin: 0; padding: 40px; }
         .doc-container { max-width: 800px; margin: 0 auto; border: 1px solid #ccc; padding: 40px; box-shadow: 0 0 10px rgba(0,0,0,0.1); }
         .header { display: flex; justify-content: space-between; border-bottom: 2px solid #000; padding-bottom: 20px; margin-bottom: 20px; }
@@ -96,88 +104,109 @@ try {
 </head>
 <body>
 
-<button class="print-btn" onclick="window.print()">🖨️ Print Document</button>
+<button class="print-btn" data-cn="<?= WCC_CN ?>" data-on-click="window.print()">🖨️ <?= __e('logi.pr_document.print') ?></button>
 
 <div class="doc-container">
     <div class="header">
         <div class="header-left">
-            <h1>Enterprise Manufacturing</h1>
-            <p>123 Industrial Parkway<br>Detroit, MI 48201</p>
+            <h1><?= htmlspecialchars($siteName) ?></h1>
         </div>
         <div class="header-right">
-            <h2>PURCHASE REQUISITION</h2>
-            <p>Document #: <?= htmlspecialchars($po['po_number']) ?></p>
-            <p style="color:#666;">Date: <?= htmlspecialchars(date('F j, Y', strtotime($po['created_at']))) ?></p>
+            <h2><?= __e('logi.pr_document.purchase_requisition') ?></h2>
+            <p><?= __e('logi.pr_document.document_no', ['no' => $po['po_number']]) ?></p>
+            <p data-cn="<?= WCC_CN ?>" data-css="color:#666;"><?= __e('logi.pr_document.date', ['date' => wcc_date('F j, Y', strtotime((string)$po['created_at']))]) ?></p>
         </div>
     </div>
     
     <div class="info-grid">
         <div class="info-block">
-            <h3>Vendor Information</h3>
-            <p><strong><?= htmlspecialchars($po['vendor_name'] ?? 'Unknown Vendor') ?></strong></p>
-            <p>Contact: <?= htmlspecialchars($po['contact_name'] ?? 'N/A') ?></p>
-            <p>Email: <?= htmlspecialchars($po['email'] ?? 'N/A') ?></p>
+            <h3><?= __e('logi.pr_document.vendor_information') ?></h3>
+            <p><strong><?= htmlspecialchars($po['vendor_name'] ?? __('logi.pr_document.unknown_vendor')) ?></strong></p>
+            <p><?= __e('logi.pr_document.contact', ['name' => $po['contact_name'] ?? __('common.na')]) ?></p>
+            <p><?= __e('logi.pr_document.email', ['email' => $po['email'] ?? __('common.na')]) ?></p>
         </div>
         <div class="info-block">
-            <h3>Requisition Details</h3>
-            <p><strong>Requestor:</strong> <?= htmlspecialchars($po['username']) ?></p>
-            <p><strong>Routing Level:</strong> <?= htmlspecialchars($po['approval_level']) ?></p>
-            <p><strong>Current Status:</strong> <?= htmlspecialchars($po['status']) ?></p>
+            <h3><?= __e('logi.pr_document.requisition_details') ?></h3>
+            <p><strong><?= __e('logi.pr_document.requestor') ?></strong> <?= htmlspecialchars($po['username'] ?? '') ?></p>
+            <p><strong><?= __e('logi.pr_document.routing_level') ?></strong> <?= htmlspecialchars(__enum('po.approval', (string)$po['approval_level'])) ?></p>
+            <p><strong><?= __e('logi.pr_document.current_status') ?></strong> <?= htmlspecialchars(__enum('po.status', $po['status'])) ?></p>
         </div>
     </div>
     
     <table>
         <thead>
             <tr>
-                <th>Item Code</th>
-                <th>Description</th>
-                <th>Qty Ordered</th>
-                <th>Qty Received</th>
-                <th>Unit Price</th>
-                <th>Line Total</th>
+                <th><?= __e('logi.pr_document.item_code') ?></th>
+                <th><?= __e('logi.pr_document.description') ?></th>
+                <th><?= __e('logi.pr_document.qty_ordered') ?></th>
+                <th><?= __e('logi.pr_document.qty_received') ?></th>
+                <th><?= __e('logi.pr_document.unit_price') ?></th>
+                <th><?= __e('logi.pr_document.line_total') ?></th>
             </tr>
         </thead>
         <tbody>
-            <?php 
+            <?php
+            /* OP-47: each line in its own currency, converted into the document's transaction currency with the
+               rate stored on the line; the grand total is the order's total in that currency, then its plant
+               amount. A document stored before 0067 with mixed lines shows the old plain sum, marked. */
+            $mv = wcc_po_money_view($po, $items);
             $calculated_total = 0;
-            foreach($items as $itm): 
-                $line_total = $itm['ordered_qty'] * $itm['unit_price'];
-                $calculated_total += $line_total;
+            foreach($items as $itm):
+                $line_src = $itm['ordered_qty'] * $itm['unit_price'];
+                $line_txn = $itm['line_total_txn'] !== null ? (float)$itm['line_total_txn'] : null;
+                $calculated_total += ($mv['txn'] !== null && $line_txn !== null) ? $line_txn : $line_src;
+                $sameCur = $mv['txn'] === null || wcc_fx_norm($itm['currency'] ?? null) === $mv['txn'];
             ?>
             <tr>
-                <td><?= htmlspecialchars($itm['internal_code'] ?? 'N/A') ?></td>
-                <td><?= htmlspecialchars($itm['part_name'] ?? 'Unknown Part') ?></td>
-                <td><?= htmlspecialchars($itm['ordered_qty']) ?></td>
-                <td><?= htmlspecialchars($itm['received_qty']) ?></td>
-                <td>$<?= number_format($itm['unit_price'], 2) ?></td>
-                <td>$<?= number_format($line_total, 2) ?></td>
+                <td><?= htmlspecialchars($itm['internal_code'] ?? __('common.na')) ?></td>
+                <td><?= htmlspecialchars($itm['part_name'] ?? __('logi.pr_document.unknown_part')) ?></td>
+                <td><?= htmlspecialchars((string)$itm['ordered_qty']) ?></td>
+                <td><?= htmlspecialchars((string)$itm['received_qty']) ?></td>
+                <td><?= number_format((float)$itm['unit_price'], 2) ?> <?= htmlspecialchars((string)($itm['currency'] ?? 'USD')) ?></td>
+                <td class="fx-line-total">
+                    <?php if ($sameCur): ?>
+                        <?= number_format($line_src, 2) ?> <?= htmlspecialchars((string)($mv['txn'] ?? ($itm['currency'] ?? 'USD'))) ?>
+                    <?php else: ?>
+                        <?= htmlspecialchars($line_txn !== null ? wcc_fx_money($line_txn, $mv['txn']) : __('logi.fx.rate_missing_short')) ?><br>
+                        <span data-cn="<?= WCC_CN ?>" data-css="font-size:12px; color:#666;"><?= htmlspecialchars(wcc_fx_money((float)$line_src, (string)$itm['currency'])) ?><?= $itm['fx_rate_to_txn'] !== null ? ' · ' . __e('logi.fx.line_rate', ['from' => (string)$itm['currency'], 'rate' => wcc_fx_rate_label((float)$itm['fx_rate_to_txn']), 'to' => (string)$mv['txn']]) : '' ?></span>
+                    <?php endif; ?>
+                </td>
             </tr>
             <?php endforeach; ?>
             <tr class="total-row">
-                <td colspan="5" style="text-align: right;">GRAND TOTAL:</td>
-                <td>$<?= number_format($calculated_total, 2) ?></td>
+                <td colspan="5" data-cn="<?= WCC_CN ?>" data-css="text-align: right;"><?= __e('logi.pr_document.grand_total') ?></td>
+                <td class="fx-grand-total" data-fx-state="<?= htmlspecialchars((string)$mv['state']) ?>"><?= htmlspecialchars((string)$mv['total']) ?></td>
             </tr>
+            <?php if ($po['total_plant'] !== null && (string)$po['plant_currency'] !== (string)$po['transaction_currency']): ?>
+            <tr class="total-row">
+                <td colspan="5" data-cn="<?= WCC_CN ?>" data-css="text-align: right;"><?= __e('logi.fx.total_plant') ?></td>
+                <td class="fx-grand-plant"><?= htmlspecialchars((string)$mv['plant']) ?></td>
+            </tr>
+            <?php endif; ?>
         </tbody>
     </table>
-    
+    <p class="fx-doc-state" data-cn="<?= WCC_CN ?>" data-css="font-size:13px; color:#555; margin:-20px 0 30px;">
+        <strong><?= htmlspecialchars((string)$mv['chip']) ?></strong><?= $mv['rates'] !== null ? ' · ' . htmlspecialchars((string)$mv['rates']) : '' ?><?= !empty($po['fx_note']) ? ' · ' . htmlspecialchars((string)$po['fx_note']) : '' ?>
+    </p>
+
     <div class="audit-trail">
-        <h3>IATF/VDA Compliance Audit Trail</h3>
+        <h3><?= __e('logi.pr_document.iatf_vda_compliance_audit_trail') ?></h3>
         <?php if(count($logs) > 0): ?>
             <?php foreach($logs as $log): ?>
                 <div class="audit-item">
-                    <span><strong><?= htmlspecialchars($log['created_at']) ?></strong></span>
-                    <span>Action: <?= htmlspecialchars($log['action_type']) ?> <?php if($log['status_to']) echo "(&rarr; " . htmlspecialchars($log['status_to']) . ")"; ?></span>
-                    <span>User: <strong><?= htmlspecialchars($log['username'] ?? 'System') ?></strong></span>
+                    <span><strong><?= htmlspecialchars((string)$log['created_at']) ?></strong></span>
+                    <span><?= __e('logi.pr_document.action', ['action' => __enum('po.action', (string)$log['action_type'])]) ?> <?php if($log['status_to']) echo "(&rarr; " . htmlspecialchars(__enum('po.status', $log['status_to'])) . ")"; ?></span>
+                    <span><?= __e('logi.pr_document.user') ?> <strong><?= htmlspecialchars($log['username'] ?? __('logi.pr_document.system_user')) ?></strong></span>
                 </div>
             <?php endforeach; ?>
         <?php else: ?>
-            <p style="font-size:13px; color:#888;">No immutable logs recorded yet.</p>
+            <p data-cn="<?= WCC_CN ?>" data-css="font-size:13px; color:#888;"><?= __e('logi.pr_document.no_logs') ?></p>
         <?php endif; ?>
     </div>
     
     <div class="footer">
-        This document is electronically generated and recorded by the Enterprise PO System.<br>
-        Validation Signature Hash: <?= hash('sha256', $po['po_number'] . $po['created_at'] . $calculated_total) ?>
+        <?= __e('logi.pr_document.footer_generated', ['site' => $siteName]) ?><br>
+        <?= __e('logi.pr_document.signature_hash', ['hash' => hash('sha256', $po['po_number'] . $po['created_at'] . $calculated_total)]) ?>
     </div>
 </div>
 

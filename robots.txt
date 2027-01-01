@@ -1,0 +1,10 @@
+User-agent: *
+Disallow: /_mgmt/
+Disallow: /api/
+Disallow: /inc/
+Disallow: /vendor/
+Allow: /
+
+User-agent: AI-Agent
+Allow: /
+Disallow: /vendor/

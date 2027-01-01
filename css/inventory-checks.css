@@ -1,0 +1,57 @@
+/* Inventory checks (_mgmt/inventory_checks.php). Built on css/pcm.css; tokens from css/global.css only. */
+
+.invc-progress { display: flex; flex-wrap: wrap; gap: 8px; margin: var(--space-4) 0 0; }
+.invc-progress b { font-variant-numeric: tabular-nums; unicode-bidi: plaintext; }
+.invc-manage { margin: var(--space-4) 0 0; }
+.invc-extend label { display: inline-flex; align-items: center; gap: 6px; font-size: 0.88em; color: var(--text-secondary); }
+.invc-extend input, .invc-count input, .invc-tol-form input, .invc-missing-form textarea {
+    padding: 6px 8px; border-radius: 6px; background: var(--input-bg); border: 1px solid var(--input-border); color: var(--text-primary);
+}
+.invc-count input { width: 7em; }
+.invc-tol-form input { width: 6em; }
+.invc-abort > summary, .invc-missing > summary { list-style: none; cursor: pointer; }
+.invc-abort > summary::-webkit-details-marker, .invc-missing > summary::-webkit-details-marker { display: none; }
+.invc-abort[open] { flex: 1 1 100%; }
+.invc-abort .pcm-form { margin-top: var(--space-3); }
+.invc-missing { display: inline-block; }
+.invc-missing-form { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; min-width: 220px; }
+.invc-missing-form label { display: flex; flex-direction: column; gap: 4px; font-size: 0.85em; color: var(--text-secondary); }
+
+/* an item's actions follow its state: the server renders every action the person may take, the row's data-state
+   (set again by js/inventory-checks.js after an in-place action) decides which of them are on screen */
+.invc-row .invc-when-pending,
+.invc-row .invc-when-found,
+.invc-row .invc-when-missing,
+.invc-row .invc-when-awaiting { display: none; }
+.invc-row[data-state="pending"] .invc-when-pending,
+.invc-row[data-state="found"] .invc-when-found,
+.invc-row[data-state="missing"] .invc-when-missing,
+.invc-row[data-state="awaiting_approval"] .invc-when-awaiting { display: inline-block; }
+/* nobody approves their own count: the approve / recount pair gives way to a note */
+.invc-row .invc-self-note,
+.invc-row[data-self="1"][data-state="awaiting_approval"] .invc-decide { display: none; }
+.invc-row[data-self="1"][data-state="awaiting_approval"] .invc-self-note { display: inline-block; }
+.invc-row.is-busy { opacity: 0.6; }
+
+/* the reveal after a blind count: expected against counted, a green border within tolerance, red outside it */
+.invc-result { display: inline-flex; flex-wrap: wrap; gap: 4px 12px; padding: 6px 10px; border: 2px solid var(--panel-border);
+               border-radius: 8px; font-size: 0.9em; color: var(--text-primary); }
+.invc-result b { font-variant-numeric: tabular-nums; unicode-bidi: plaintext; }
+.invc-result.is-ok { border-color: var(--success); }
+.invc-result.is-bad { border-color: var(--danger); }
+.invc-result.invc-pulse.is-ok { animation: invc-pulse-ok 1.1s ease-in-out 0s 6; }
+.invc-result.invc-pulse.is-bad { animation: invc-pulse-bad 1.1s ease-in-out 0s 6; }
+@keyframes invc-pulse-ok {
+    0%, 100% { box-shadow: 0 0 0 0 var(--success-border); }
+    50%      { box-shadow: 0 0 0 6px var(--success-bg); border-color: var(--success-border); }
+}
+@keyframes invc-pulse-bad {
+    0%, 100% { box-shadow: 0 0 0 0 var(--danger-border); }
+    50%      { box-shadow: 0 0 0 6px var(--danger-bg); border-color: var(--danger-border); }
+}
+@media (prefers-reduced-motion: reduce) {
+    .invc-result.invc-pulse.is-ok, .invc-result.invc-pulse.is-bad { animation: none; border-width: 3px; }
+}
+
+/* the Admin Panel as a non-admin sees it while a check is open: one tile */
+.invc-panel-only .pcm-grid { margin-top: var(--space-5); }

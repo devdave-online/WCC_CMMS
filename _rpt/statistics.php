@@ -1,4 +1,8 @@
 <?php
+
+
+require_once __DIR__ . '/../inc/i18n.php';   /* __() / __e() below - loaded here, not assumed */
+require_once __DIR__ . '/../inc/csp.php';   /* WCC_CN - the nonce this file's markup carries */
 // ============================================================
 // statistics.php — WCC CMMS KPI & Performance Dashboard
 // ============================================================
@@ -30,14 +34,6 @@ $WORKING_DAYS  = [1, 2, 3, 4, 5]; // ISO: 1=Mon, 5=Fri
 
 $interval_days = max(1, round((strtotime($end_date) - strtotime($start_date)) / 86400) + 1);
 
-// Count only working days in the interval for capacity calculations
-$working_day_count = 0;
-$d = strtotime($start_date);
-while ($d <= strtotime($end_date)) {
-    if (in_array((int)date('N', $d), $WORKING_DAYS)) $working_day_count++;
-    $d = strtotime('+1 day', $d);
-}
-$capacity_minutes_per_tech = $working_day_count * 8 * 60; // Single 8hr shift per tech
 
 
 // ============================================================
@@ -45,6 +41,7 @@ $capacity_minutes_per_tech = $working_day_count * 8 * 60; // Single 8hr shift pe
 // ============================================================
 require_once __DIR__ . '/../inc/shift_calendar.php';
 require_once __DIR__ . '/../inc/kpi.php';
+require_once __DIR__ . '/../inc/techident.php';   /* wcc_resolve_badge_to_name() for the workload cards */
 
 // ============================================================
 // DATA FETCH & KPI CALCULATION
@@ -60,10 +57,14 @@ try {
 
     $calendar = new ShiftCalendar($SHIFT_START, $SHIFT_END, $WORKING_DAYS, $plant_holidays);
 
+    // The working days that count (OP-98 B): no plant holiday, no day still to come. Capacity follows the same days.
+    $working_day_count = $calendar->countWorkingDays($start_date, $end_date);
+    $capacity_minutes_per_tech = $working_day_count * 8 * 60; // Single 8hr shift per tech
+
     // ── 1. CLOSED TICKETS with aggregated action data ──────────
     $stmt = $pdo->prepare("
         SELECT t.ticket_id, t.equip_id, t.report_date, t.report_time,
-               t.fault_desc, t.priority, t.announced_by, t.pic, t.closed_by, t.event_class,
+               t.fault_desc, t.priority, t.announced_by, t.pic, t.closed_by, t.event_class, t.closed_at, " . wcc_kpi_sql_machine_check('t.ticket_id') . ",
                e.equip_name, w.name AS workshop_name,
                MIN(a.action_start) AS first_action,
                MAX(a.action_end)   AS last_action,
@@ -130,68 +131,87 @@ try {
     foreach ($tickets as $t) {
         $equip_id  = $t['equip_id'];
         $equipName = $t['equip_name'] ?? "EQ-{$equip_id}";
-        $workshop  = $t['workshop_name'] ?? 'Unassigned';
+        $workshop  = $t['workshop_name'] ?? __('rpt.statistics.unassigned_workshop');
 
         // Event counts
         $workshop_counts[$workshop] = ($workshop_counts[$workshop] ?? 0) + 1;
         $equip_counts[$equip_id]    = ($equip_counts[$equip_id] ?? 0) + 1;
         $equip_names[$equip_id]     = $equipName;
 
+        /* Fault type: ONE per closed event - the type its last repair action recorded. It was counted
+           per action, so one event with two repair actions and a hold read as three faults, the hold
+           as "Other"; a hold marker is a pause, not a fault, and is skipped. */
+        $eventFault = null;
+        foreach (($actions_by_ticket[$t['ticket_id']] ?? []) as $a) {
+            if (wcc_kpi_is_hold_marker($a)) continue;
+            $ftA = trim((string)($a['fault_type'] ?? ''));
+            if ($ftA !== '') $eventFault = $ftA;      /* actions arrive ordered by start: the last one wins */
+        }
+        $ftKey = $eventFault ?? '';
+        $fault_type_counts[$ftKey] = ($fault_type_counts[$ftKey] ?? 0) + 1;
+
         if (!isset($assetData[$equip_id])) {
             $assetData[$equip_id] = ['windows' => [], 'failures' => 0, 'name' => $equipName, 'rows' => []];
         }
 
         $metrics = wcc_kpi_ticket_metrics($t, $actions_by_ticket[$t['ticket_id']] ?? [], $calendar);
-        if (!$metrics['measurable']) continue;   // no usable action → not a data point
+        $is_fail = wcc_kpi_counts_as_failure($t['event_class'] ?? 'failure', $failureClasses);
 
-        // Does this event count as a failure? Every closed ticket defaults to 'failure',
-        // so until anything is reclassified the numbers are exactly as before.
-        $metrics['is_failure'] = wcc_kpi_counts_as_failure($t['event_class'] ?? 'failure', $failureClasses);
+        if ($is_fail) {
+            $assetData[$equip_id]['failures']++;
+        }
+
+        /* Downtime window for this event: the engine's one rule (wcc_kpi_downtime_window) - the span MDT is measured
+           over. This page started at the raw report stamp and took any action end, so an event whose first action was
+           logged before the report read 0h 12m as MDT and 0h 5m as the same machine's downtime (UX walkthrough
+           2026-10-15). Raw stamps; the shift calendar adjusts and merges them per asset below. */
+        $win = wcc_kpi_downtime_window($t, $actions_by_ticket[$t['ticket_id']] ?? []);
+        if ($win !== null) $assetData[$equip_id]['windows'][] = $win;
+
+        if (!$metrics['measurable']) {
+            continue;   // no usable action → not a data point for time metrics
+        }
+
+        $metrics['is_failure'] = $is_fail;
         $ticketRows[] = $metrics;
-
-        // Failure COUNT is class-filtered; the downtime window below is recorded for
-        // every closed corrective ticket (the machine was down whatever the cause).
-        if ($metrics['is_failure']) $assetData[$equip_id]['failures']++;
         $assetData[$equip_id]['rows'][] = $metrics;
 
-        // Downtime window for this event = report → last action end (raw stamps;
-        // the shift calendar adjusts and merges them per asset below).
-        $reportStamp = strtotime($t['report_date'] . ' ' . $t['report_time']);
-        $ends = [];
-        foreach (($actions_by_ticket[$t['ticket_id']] ?? []) as $a) {
-            if (!empty($a['action_end'])) $ends[] = strtotime($a['action_end']);
-        }
-        if ($ends) {
-            $assetData[$equip_id]['windows'][] = ['start' => $reportStamp, 'end' => max($ends)];
-        }
     }
 
     // ── 4. TECHNICIAN WORKLOAD & PARTS ─────────────────────────
-    foreach ($all_actions as $act) {
-        $tech_name = trim($act['tech_name'] ?? '');
-        if (empty($tech_name)) continue;
-
-        // Same guard as the KPI engine: drop garbage rows (MySQL zero-dates, unparseable,
-        // inverted, pre-epoch) so a single bad action can't report 740,000 days of labour.
-        $startRaw = trim((string)($act['action_start'] ?? ''));
-        $endRaw   = trim((string)($act['action_end'] ?? ''));
-        if ($startRaw === '' || $endRaw === ''
-            || strncmp($startRaw, '0000-00-00', 10) === 0 || strncmp($endRaw, '0000-00-00', 10) === 0) continue;
-        $act_start = strtotime($startRaw);
-        $act_end   = strtotime($endRaw);
-        if ($act_start === false || $act_end === false || $act_start <= 0 || $act_end <= 0 || $act_end < $act_start) continue;
-
-        $labor_min = (int)round(($act_end - $act_start) / 60);
-
-        if (!isset($tech_stats[$tech_name])) {
-            $tech_stats[$tech_name] = ['labor_minutes' => 0, 'interventions' => 0];
+    /* Workload is the KPI engine's labour, per action: shift-adjusted working minutes on the KPI interval
+       rule (wcc_kpi_action_labour). It was wall-clock end - start, so an action left open overnight
+       or across a weekend added those hours to the card while the plant Labour above, on the same page,
+       did not - the cards never added up to it. A person is their account (tech_user_id) when the row
+       carries one, so a renamed or re-badged technician stays one card; older rows fall back to the
+       stamped name, resolved from a badge to a name. */
+    $tech_people = [];
+    try {
+        foreach ($pdo->query("SELECT user_id, COALESCE(NULLIF(TRIM(full_name), ''), username) FROM users")->fetchAll(PDO::FETCH_NUM) as [$uid, $un]) {
+            $tech_people[(int)$uid] = (string)$un;
         }
-        $tech_stats[$tech_name]['labor_minutes']  += $labor_min;
-        $tech_stats[$tech_name]['interventions']  += 1;
+    } catch (Throwable $e) { /* names only; the stamped name is shown instead */ }
+    foreach ($all_actions as $act) {
+        $tech_uid  = (int)($act['tech_user_id'] ?? 0);
+        $tech_name = trim($act['tech_name'] ?? '');
+        if ($tech_uid <= 0 && $tech_name === '') continue;
 
-        // Fault type distribution
-        $ft = trim($act['fault_type'] ?? 'Unknown');
-        $fault_type_counts[$ft] = ($fault_type_counts[$ft] ?? 0) + 1;
+        // The KPI engine's interval rule: garbage rows (MySQL zero-dates, unparseable, inverted,
+        // pre-epoch) are dropped, so a single bad action can't report 740,000 days of labour.
+        $iv = wcc_kpi_action_interval($act);
+        if ($iv === null) continue;
+        $act_end   = $iv['end'];
+        $labor_min = $calendar->getWorkingMinutes($iv['start'], $iv['end']);
+
+        $tech_key = $tech_uid > 0 ? 'u' . $tech_uid : 'n' . mb_strtolower($tech_name);
+        if (!isset($tech_stats[$tech_key])) {
+            $tech_label = $tech_uid > 0 && isset($tech_people[$tech_uid]) ? $tech_people[$tech_uid] : wcc_resolve_badge_to_name($tech_name);
+            $tech_stats[$tech_key] = ['name' => $tech_label, 'labor_minutes' => 0, 'interventions' => 0];
+        }
+        $tech_stats[$tech_key]['labor_minutes']  += $labor_min;
+        /* a hold marker is a zero-minute pause, not an intervention (the fault-type count, the KPI
+           engine and the proficiency ladder all skip it the same way) */
+        if (!wcc_kpi_is_hold_marker($act)) $tech_stats[$tech_key]['interventions'] += 1;
 
         // Parts consumption
         $pu = trim($act['parts_used'] ?? '');
@@ -207,14 +227,14 @@ try {
     }
 
     // ── 5. PER-ASSET RELIABILITY (via the KPI engine) ──────────
-    // Each asset is expected to run the full plant shift calendar in the window.
-    $totalScheduledMinutes = $working_day_count * $SHIFT_HOURS * 60;
+    // Each asset is expected to run the plant shift calendar while it was in service (OP-98 A + B, the engine's rule).
+    $service = wcc_kpi_in_service(wcc_kpi_status_rows($pdo), $start_date, $end_date, $calendar);
 
     $assetMTBF    = []; // equip_id => display row, only assets that had events
     $allAssetRows = []; // equip_id => reliability row for EVERY asset (for the fleet rollup)
 
     foreach ($assetData as $equip_id => $data) {
-        $rel = wcc_kpi_asset_reliability($data['windows'], $totalScheduledMinutes, $data['failures'], $calendar);
+        $rel = wcc_kpi_machine_reliability($data['windows'], $service[$equip_id] ?? null, $data['failures'], $calendar);
         $assetAgg = wcc_kpi_aggregate($data['rows']); // per-asset time metrics
         $allAssetRows[$equip_id] = $rel;
 
@@ -234,10 +254,12 @@ try {
     // Fold in every machine that had NO event this period so that Plant MTBF and
     // fleet Availability are measured against the whole plant, not only the
     // troubled machines. A never-failed asset contributes full uptime, zero downtime.
-    $allEquip = $pdo->query("SELECT equip_id, equip_name FROM equipment ORDER BY equip_name")->fetchAll(PDO::FETCH_ASSOC);
-    foreach ($allEquip as $eq) {
-        if (!isset($allAssetRows[$eq['equip_id']])) {
-            $allAssetRows[$eq['equip_id']] = wcc_kpi_asset_reliability([], $totalScheduledMinutes, 0, $calendar);
+    // The fleet is the engine's (wcc_kpi_in_service): the machines in service in these dates - a machine OFFLINE or
+    // retired all through them is left out, its events in the period still count through its tickets.
+    $allEquip = wcc_kpi_fleet($pdo);
+    foreach ($service as $fleetId => $sv) {
+        if (!isset($allAssetRows[$fleetId])) {
+            $allAssetRows[$fleetId] = wcc_kpi_machine_reliability([], $sv, 0, $calendar);
         }
     }
 
@@ -248,12 +270,23 @@ try {
     $agg     = wcc_kpi_aggregate($ticketRows);
     $aggFail = wcc_kpi_aggregate(array_values(array_filter($ticketRows, fn($r) => !empty($r['is_failure']))));
 
+    // A third view of the same rows: only the repairs that were TIMED. Quick Resolve does
+    // not time anything - the technician states a duration and the window is counted back
+    // from now - so those minutes are an estimate. Averaging them with timed repairs drags
+    // MTTR toward whatever the default preset happens to be, which is a reporting artefact
+    // rather than a fact about the plant. Both views are offered; neither is hidden.
+    $measuredRows    = wcc_kpi_measured_only($ticketRows);
+    $aggMeas         = wcc_kpi_aggregate($measuredRows);
+    $aggFailMeas     = wcc_kpi_aggregate(array_values(array_filter($measuredRows, fn($r) => !empty($r['is_failure']))));
+    $estimated_count = count($ticketRows) - count($measuredRows);
+
     $kpi_mtta   = $agg['mtta'];   // response time (was mislabelled "MTTD")
     $kpi_mttr   = $agg['mttr'];   // elapsed repair window
     $kpi_mdt    = $agg['mdt'];
     $kpi_active = $agg['active']; // hands-on (union of actions)
     $kpi_ghost  = $agg['ghost'];  // idle within the repair
     $kpi_hold   = $agg['hold'];   // the on-hold slice of ghost
+    $kpi_hold_pre = $agg['hold_pre'];   // OP-64: the on-hold slice of MTTA (held before any work)
     $kpi_labour = $agg['labour']; // repair effort (workload)
 
     $plant = wcc_kpi_plant_rollup($allAssetRows);
@@ -262,27 +295,33 @@ try {
     $availability_failed = $plant['availability_failed'];
     $availability_pct    = $availability_fleet;          // headline = whole-fleet (standard)
 
-    // Machine Explorer: every machine, searchable — failed ones show their reliability,
-    // the rest show a clean 100% period.
+    // Machine Explorer: every machine, searchable — failed ones show their reliability, the rest their downtime and
+    // availability with no MTBF (no failure, nothing between failures to measure).
     $explorerMachines = [];
-    foreach ($allEquip as $eq) {
-        $eid = $eq['equip_id'];
+    foreach ($assetMTBF as $eid => $row) {   /* a retired machine with events in the period: still listed */
+        if (!isset($allEquip[$eid])) $explorerMachines[] = $row;
+    }
+    foreach ($allEquip as $eid => $eqName) {
+        if (!isset($allAssetRows[$eid])) continue;   /* OP-98 A: not in service in these dates, so no figures to show */
         if (isset($assetMTBF[$eid])) {
             $explorerMachines[] = $assetMTBF[$eid];
         } else {
+            /* no failure in the dates: no time BETWEEN failures to measure (the engine's MTBF is null), but a stop that
+               was no failure - a setup, an inspection - is still downtime and still lowers availability. This row used
+               to say 0 downtime, 100 % and the whole uptime as MTBF whatever the machine went through (2026-10-29). */
             $r = $allAssetRows[$eid];
             $explorerMachines[] = [
-                'name'         => $eq['equip_name'],
+                'name'         => $eqName,
                 'failures'     => 0,
-                'downtime'     => 0,
+                'downtime'     => $r['downtime'],
                 'uptime'       => $r['uptime'],
-                'mtbf'         => $r['uptime'], // no failure in period → at least the full uptime
+                'mtbf'         => null,
                 'mttr'         => 0,
-                'availability' => 100.0,
+                'availability' => $r['availability'],
             ];
         }
     }
-    $assetMetricsJson = json_encode($explorerMachines);
+    $assetMetricsJson = json_encode($explorerMachines, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT);   /* a machine name may carry </script> */
 
     // Top offenders (by failure count)
     arsort($equip_counts);
@@ -292,27 +331,39 @@ try {
     arsort($fault_type_counts);
 
     // ── HELPER ─────────────────────────────────────────────────
+    /* Every figure on this page is shift-adjusted WORKING minutes, so it is shown in hours and minutes.
+       It used to fold 1,440 of them into a "d": one machine's 368 operating hours read "15d 7h 55m" and the
+       fleet's MTBF "4937d 7h 55m", which reads as 13.5 calendar years. Thousands are grouped with a narrow
+       no-break space, which no language reads as a decimal mark. */
     function formatTime(int $mins): string {
         if ($mins <= 0) return '0h 0m';
-        $d = floor($mins / 1440);
-        $h = floor(($mins % 1440) / 60);
+        $h = intdiv($mins, 60);
         $m = $mins % 60;
-        $res = '';
-        if ($d > 0) $res .= "{$d}d ";
-        return $res . "{$h}h {$m}m";
+        return number_format($h, 0, '.', "\u{202F}") . "h {$m}m";
+    }
+
+    /* A stored fault type (English, from the takeover form's list) in the reader's language; a value
+       outside the list shows as stored, an event with none as "not recorded". */
+    function stats_fault_label(string $ft): string {
+        static $keys = ['mechanical' => 'ticket.fault.mechanical', 'electrical' => 'ticket.fault.electrical',
+            'pneumatic/hydraulic' => 'ticket.fault.pneumatic', 'software/controls' => 'ticket.fault.software',
+            'tooling/fixture' => 'ticket.fault.tooling', 'operator error' => 'ticket.fault.operator', 'other' => 'ticket.fault.other'];
+        if ($ft === '') return __('rpt.statistics.fault_not_recorded');
+        $k = $keys[strtolower($ft)] ?? null;
+        return $k === null ? $ft : __($k);
     }
 
 } catch (PDOException $e) {
-    die("DB Error: " . $e->getMessage());
+    wcc_user_error(__('error.load.page'), 'DB Error: ' . $e->getMessage()); /* was die() echoing the raw PDO message. Audit 2026-09-06 */
 }
 ?>
 <?php
-$page_title = __('stats.dashboard_title');
+$page_title = __('nav.analytics');
 require_once __DIR__ . '/../inc/head.php';
 ?>
     <!-- Chart.js (Local for offline support) -->
     <script src="/js/chart.js"></script>
-    <style>
+    <style nonce="<?= WCC_CN ?>">
         /* ── STATISTICS PAGE STYLES ────────────────────────── */
 
         .stats-grid {
@@ -575,6 +626,9 @@ require_once __DIR__ . '/../inc/head.php';
             transform: translateY(-2px);
             box-shadow: 0 8px 20px rgba(0, 0, 0, 0.25);
         }
+        /* A card that opens the technician's tickets (keyed on their account, so only cards that have one). */
+        .workload-card.clickable { cursor: pointer; }
+        .workload-card.clickable:focus-visible { outline: 2px solid var(--text-accent); outline-offset: 2px; }
         .workload-header {
             display: flex;
             justify-content: space-between;
@@ -818,6 +872,7 @@ require_once __DIR__ . '/../inc/head.php';
             color: var(--text-secondary);
             margin-bottom: 6px;
         }
+        .overlay-ticket .ot-id a { color: inherit; text-decoration: underline; }
         .overlay-ticket .ot-equip {
             font-weight: 700;
             color: var(--text-primary);
@@ -864,6 +919,9 @@ require_once __DIR__ . '/../inc/head.php';
             border-bottom: 1px dashed rgba(255,255,255,0.2);
         }
 
+        .stat-hint { margin: -6px 0 8px; font-size: 0.78em; color: var(--text-secondary); line-height: 1.4; font-weight: 400; }
+        .section-hint { margin: -12px 0 16px; font-size: 0.85em; color: var(--text-secondary); line-height: 1.4; }
+
         /* ── RESPONSIVE ────────────────────────────────────── */
         @media (max-width: 800px) {
             .mdt-frame { grid-column: span 1; }
@@ -879,45 +937,53 @@ require_once __DIR__ . '/../inc/head.php';
     </style>
 <?php include __DIR__ . '/../nav.php'; ?>
 
-<div class="dashboard-container">
+<main class="dashboard-container">
     <!-- Header -->
     <div class="page-header">
-        <h1>📊 <?= __e('stats.dashboard_title') ?></h1>
-        <div class="no-print" style="display:flex; gap:8px;">
-            <a href="../index.php" class="nav-btn">🏠 <?= __e('common.hub') ?></a>
-        </div>
+        <h1>📊 <?= __e('nav.analytics') ?></h1>
+
     </div>
 
     <!-- Filter Bar -->
     <div class="filter-bar no-print">
         <form method="GET" action="/_rpt/statistics.php" class="filter-form">
-            <label><?= __e('stats.from') ?></label>
-            <input type="date" name="start_date" value="<?= htmlspecialchars($start_date) ?>" required>
-            <label><?= __e('stats.till') ?></label>
-            <input type="date" name="end_date" value="<?= htmlspecialchars($end_date) ?>" required>
+            <label for="stats_start_date"><?= __e('stats.from') ?></label>
+            <input type="date" id="stats_start_date" name="start_date" value="<?= htmlspecialchars($start_date) ?>" required>
+            <label for="stats_end_date"><?= __e('stats.till') ?></label>
+            <input type="date" id="stats_end_date" name="end_date" value="<?= htmlspecialchars($end_date) ?>" required>
             <button type="submit" class="btn-filter"><?= __e('stats.apply_filter') ?></button>
         </form>
+        <a href="reports.php" class="export-btn" data-cn="<?= WCC_CN ?>" data-css="text-decoration: none; background: rgba(59, 130, 246, 0.1); border-color: #3b82f6; color: #60a5fa; margin-right: 15px;">📑 <?= __e('rpt.statistics.reports_hub') ?></a>
         <div class="export-group">
-            <button onclick="exportToCSV('exportTable', 'Tickets_Report.csv')" class="export-btn">📄 <?= __e('stats.tickets_csv') ?></button>
-            <button onclick="exportToCSV('partsTable', 'Parts_Report.csv')" class="export-btn">⚙️ <?= __e('stats.parts_csv') ?></button>
-            <button onclick="window.print()" class="export-btn">🖨️ <?= __e('stats.print_pdf') ?></button>
+            <button type="button" data-cn="<?= WCC_CN ?>" data-on-click="exportToCSV('partsTable', 'Parts_Report.csv')" class="export-btn">⚙️ <?= __e('stats.parts_csv') ?></button>
+            <button type="button" data-cn="<?= WCC_CN ?>" data-on-click="window.print()" class="export-btn">🖨️ <?= __e('stats.print_pdf') ?></button>
         </div>
     </div>
-
     <!-- Period Badge -->
     <div class="period-badge">
-        📅 <strong><?= date('M d, Y', strtotime($start_date)) ?></strong> → <strong><?= date('M d, Y', strtotime($end_date)) ?></strong>
-        &nbsp;•&nbsp; <?= $interval_days ?> calendar days &nbsp;•&nbsp; <?= $working_day_count ?> working days &nbsp;•&nbsp; Shift: 2×8hr (06:00–22:00)
+        📅 <strong><?= wcc_date('M d, Y', strtotime($start_date)) ?></strong> → <strong><?= wcc_date('M d, Y', strtotime($end_date)) ?></strong>
+        &nbsp;•&nbsp; <?= __e('rpt.statistics.period_days', ['calendar' => (int)$interval_days, 'working' => (int)$working_day_count]) ?> &nbsp;•&nbsp; <?= __e('rpt.statistics.period_shift', ['start' => substr($SHIFT_START, 0, 5), 'end' => substr($SHIFT_END, 0, 5)]) ?>
     </div>
 
     <!-- Population toggle (Q3): which tickets the time metrics average over -->
-    <div class="no-print" style="display:flex; align-items:center; gap:10px; margin:-6px 0 20px; font-size:0.85em; color:var(--text-secondary); flex-wrap:wrap;">
-        <span style="font-weight:600;">Response &amp; repair times over:</span>
-        <div style="display:inline-flex; border:1px solid var(--panel-border); border-radius:20px; overflow:hidden;">
-            <button type="button" id="popAll"  onclick="setPopulation('all')"  style="border:none; cursor:pointer; padding:5px 14px; font-size:0.9em; font-weight:700; background:var(--text-accent); color:#0f172a;">All repaired</button>
-            <button type="button" id="popFail" onclick="setPopulation('fail')" style="border:none; cursor:pointer; padding:5px 14px; font-size:0.9em; font-weight:700; background:transparent; color:var(--text-secondary);">Failures only</button>
+    <div class="no-print" data-cn="<?= WCC_CN ?>" data-css="display:flex; align-items:center; gap:10px; margin:-6px 0 20px; font-size:0.85em; color:var(--text-secondary); flex-wrap:wrap;">
+        <span data-cn="<?= WCC_CN ?>" data-css="font-weight:600;"><?= __e('rpt.statistics.population_label') ?></span>
+        <div data-cn="<?= WCC_CN ?>" data-css="display:inline-flex; border:1px solid var(--panel-border); border-radius:20px; overflow:hidden;">
+            <button type="button" id="popAll"  data-cn="<?= WCC_CN ?>" data-on-click="setPopulation('all')"  data-css="border:none; cursor:pointer; padding:5px 14px; font-size:0.9em; font-weight:700; background:var(--text-accent); color:#0f172a;"><?= __e('rpt.statistics.population_all') ?></button>
+            <button type="button" id="popFail" data-cn="<?= WCC_CN ?>" data-on-click="setPopulation('fail')" data-css="border:none; cursor:pointer; padding:5px 14px; font-size:0.9em; font-weight:700; background:transparent; color:var(--text-secondary);"><?= __e('rpt.statistics.population_failures') ?></button>
         </div>
-        <span style="opacity:0.7;" title="Failure classes are set in Admin Panel → KPI Targets">Failures = classes marked as failures; everything repaired still counts toward downtime &amp; availability.</span>
+        <span data-cn="<?= WCC_CN ?>" data-css="opacity:0.7;" title="<?= __e('rpt.statistics.population_help_title') ?>"><?= __e('rpt.statistics.population_help') ?></span>
+<?php if ($estimated_count > 0): ?>
+        <label data-cn="<?= WCC_CN ?>" data-css="display:inline-flex; align-items:center; gap:7px; cursor:pointer; font-weight:600;"
+               title="<?= __e('rpt.statistics.quick_resolve_durations_are_stated') ?>">
+            <input type="checkbox" id="excludeEstimated" data-cn="<?= WCC_CN ?>" data-on-change="setEstimatedFilter(this.checked)"
+                   data-css="width:16px; height:16px; accent-color: var(--text-accent); cursor:pointer;">
+            <?= __e('rpt.statistics.timed_repairs_only') ?>
+        </label>
+        <span data-cn="<?= WCC_CN ?>" data-css="opacity:0.7;">
+            <?= htmlspecialchars(__n('rpt.statistics.estimated_count', count($ticketRows), ['count' => (int)$estimated_count]), ENT_QUOTES, 'UTF-8') ?>
+        </span>
+<?php endif; ?>
     </div>
 
     <!-- ════════════════════════════════════════════════════
@@ -928,32 +994,34 @@ require_once __DIR__ . '/../inc/head.php';
         <!-- TOTAL EVENTS (tall card) -->
         <div class="stat-card accent-blue events-card">
             <span class="stat-icon">🔧</span>
-            <div class="stat-label">Total Closed Events</div>
-            <div class="stat-value"><?= $total_closed ?></div>
+            <div class="stat-label"><?= __e('rpt.statistics.total_closed_events') ?></div>
+            <div class="stat-value"><?= htmlspecialchars((string)($total_closed), ENT_QUOTES, 'UTF-8') ?></div>
 
             <div class="stat-list">
-                <h4>Events by Workshop</h4>
+                <h2 data-cn="<?= WCC_CN ?>" data-css="font-size:1em;"><?= __e('rpt.statistics.events_by_workshop') ?></h2>
+                <p class="stat-hint"><?= __e('rpt.statistics.events_by_workshop_help') ?></p>
                 <?php if (empty($workshop_counts)): ?>
-                    <div class="stat-list-item" style="color: var(--text-secondary);">No data</div>
+                    <div class="stat-list-item" data-cn="<?= WCC_CN ?>" data-css="color: var(--text-secondary);"><?= __e('rpt.statistics.no_data') ?></div>
                 <?php else: ?>
                     <?php foreach ($workshop_counts as $w => $c): ?>
-                        <div class="stat-list-item clickable" onclick="openOverlay('workshop', '<?= htmlspecialchars(addslashes($w), ENT_QUOTES) ?>')">
+                        <div class="stat-list-item clickable" data-cn="<?= WCC_CN ?>" data-on-click="openOverlay('workshop', '<?= htmlspecialchars(addslashes($w), ENT_QUOTES) ?>')">
                             <span><?= htmlspecialchars($w) ?></span>
-                            <strong style="color:var(--text-accent);"><?= $c ?></strong>
+                            <strong data-cn="<?= WCC_CN ?>" data-css="color:var(--text-accent);"><?= htmlspecialchars((string)($c), ENT_QUOTES, 'UTF-8') ?></strong>
                         </div>
                     <?php endforeach; ?>
                 <?php endif; ?>
             </div>
 
             <div class="stat-list">
-                <h4>Top Repeat Offenders</h4>
+                <h2 data-cn="<?= WCC_CN ?>" data-css="font-size:1em;"><?= __e('rpt.statistics.top_repeat_offenders') ?></h2>
+                <p class="stat-hint"><?= __e('rpt.statistics.top_repeat_offenders_help') ?></p>
                 <?php if (empty($top_offenders)): ?>
-                    <div class="stat-list-item" style="color: var(--text-secondary);">No data</div>
+                    <div class="stat-list-item" data-cn="<?= WCC_CN ?>" data-css="color: var(--text-secondary);"><?= __e('rpt.statistics.no_data') ?></div>
                 <?php else: ?>
                     <?php $rank = 1; foreach ($top_offenders as $eid => $cnt): ?>
-                        <div class="stat-list-item clickable" onclick="openOverlay('equip', '<?= $eid ?>')">
+                        <div class="stat-list-item clickable" data-cn="<?= WCC_CN ?>" data-on-click="openOverlay('equip', '<?= htmlspecialchars((string)($eid), ENT_QUOTES, 'UTF-8') ?>')">
                             <span><?= $rank++ ?>. <?= htmlspecialchars($equip_names[$eid] ?? "EQ-{$eid}") ?></span>
-                            <strong style="color:#f87171;"><?= $cnt ?> faults</strong>
+                            <strong data-cn="<?= WCC_CN ?>" data-css="color:#f87171;"><?= htmlspecialchars(__n('rpt.statistics.n_events', (int)$cnt), ENT_QUOTES, 'UTF-8') ?></strong>
                         </div>
                     <?php endforeach; ?>
                 <?php endif; ?>
@@ -962,21 +1030,21 @@ require_once __DIR__ . '/../inc/head.php';
 
         <!-- MDT FRAME (spans 2 cols) -->
         <div class="mdt-frame">
-            <div class="mdt-title">Mean Down Time (MDT)</div>
-            <div class="mdt-value" id="mdtVal" data-all="<?= formatTime($agg['mdt']) ?>" data-fail="<?= formatTime($aggFail['mdt']) ?>"><?= formatTime($kpi_mdt) ?></div>
-            <div class="mdt-formula">MDT = MTTA + MTTR &nbsp;·&nbsp; shift-adjusted, report → resolution</div>
+            <div class="mdt-title"><?= __e('rpt.statistics.mean_down_time_mdt') ?></div>
+            <div class="mdt-value" id="mdtVal" data-all="<?= formatTime($agg['mdt']) ?>" data-fail="<?= formatTime($aggFail['mdt']) ?>" data-all-measured="<?= formatTime($aggMeas['mdt']) ?>" data-fail-measured="<?= formatTime($aggFailMeas['mdt']) ?>"><?= formatTime($kpi_mdt) ?></div>
+            <div class="mdt-formula"><?= __('rpt.statistics.mdt_mtta_mttr_shift_adjusted') ?></div>
 
             <div class="mdt-inner-grid">
                 <div class="mdt-sub-card">
-                    <div class="stat-label">⏱ MTTA (Response Time)</div>
-                    <div class="stat-value" id="mttaVal" data-all="<?= formatTime($agg['mtta']) ?>" data-fail="<?= formatTime($aggFail['mtta']) ?>"><?= formatTime($kpi_mtta) ?></div>
-                    <div class="stat-formula">Report → First Technician Response</div>
+                    <div class="stat-label">⏱ <?= __e('rpt.statistics.mtta_response_time') ?></div>
+                    <div class="stat-value" id="mttaVal" data-all="<?= formatTime($agg['mtta']) ?>" data-fail="<?= formatTime($aggFail['mtta']) ?>" data-all-measured="<?= formatTime($aggMeas['mtta']) ?>" data-fail-measured="<?= formatTime($aggFailMeas['mtta']) ?>"><?= formatTime($kpi_mtta) ?></div>
+                    <div class="stat-formula"><?= __e('rpt.statistics.report_first_technician_response') ?><span id="holdPreLine"<?= $kpi_hold_pre > 0 ? '' : ' data-cn="' . WCC_CN . '" data-css="display:none;"' ?>><br><?= __e('rpt.statistics.of_which_on_hold_before_work') ?> <span id="holdPreVal" data-all="<?= formatTime($agg['hold_pre']) ?>" data-fail="<?= formatTime($aggFail['hold_pre']) ?>" data-all-measured="<?= formatTime($aggMeas['hold_pre']) ?>" data-fail-measured="<?= formatTime($aggFailMeas['hold_pre']) ?>"><?= formatTime($kpi_hold_pre) ?></span></span></div>
                 </div>
                 <div class="mdt-sub-card">
-                    <div class="stat-label">🔧 MTTR (Repair Time)</div>
-                    <div class="stat-value" id="mttrVal" data-all="<?= formatTime($agg['mttr']) ?>" data-fail="<?= formatTime($aggFail['mttr']) ?>"><?= formatTime($kpi_mttr) ?></div>
-                    <div class="stat-formula">First Response → Resolution (elapsed)<br>
-                        Repair Labour (effort): <strong id="labourVal" data-all="<?= formatTime($agg['labour']) ?>" data-fail="<?= formatTime($aggFail['labour']) ?>"><?= formatTime($kpi_labour) ?></strong></div>
+                    <div class="stat-label">🔧 <?= __e('rpt.statistics.mttr_repair_time') ?></div>
+                    <div class="stat-value" id="mttrVal" data-all="<?= formatTime($agg['mttr']) ?>" data-fail="<?= formatTime($aggFail['mttr']) ?>" data-all-measured="<?= formatTime($aggMeas['mttr']) ?>" data-fail-measured="<?= formatTime($aggFailMeas['mttr']) ?>"><?= formatTime($kpi_mttr) ?></div>
+                    <div class="stat-formula"><?= __e('rpt.statistics.mttr_formula') ?><br>
+                        <?= __e('rpt.statistics.repair_labour_effort') ?> <strong id="labourVal" data-all="<?= formatTime($agg['labour']) ?>" data-fail="<?= formatTime($aggFail['labour']) ?>" data-all-measured="<?= formatTime($aggMeas['labour']) ?>" data-fail-measured="<?= formatTime($aggFailMeas['labour']) ?>"><?= formatTime($kpi_labour) ?></strong></div>
                 </div>
             </div>
         </div>
@@ -984,47 +1052,50 @@ require_once __DIR__ . '/../inc/head.php';
         <!-- PLANT MTBF -->
         <div class="stat-card accent-green">
             <span class="stat-icon">🛡️</span>
-            <div class="stat-label">Plant MTBF (Reliability)</div>
-            <div class="stat-value" style="color: #10b981;"><?= $kpi_mtbf === null ? '—' : formatTime($kpi_mtbf) ?></div>
-            <div class="stat-formula">Fleet uptime / failures<br>Per-machine MTBF in the table below</div>
+            <div class="stat-label"><?= __e('rpt.statistics.plant_mtbf_reliability') ?></div>
+            <div class="stat-value" id="plantMtbfVal" data-cn="<?= WCC_CN ?>" data-css="color: #10b981;"><?= $kpi_mtbf === null ? '—' : formatTime($kpi_mtbf) ?></div>
+            <?php /* What the number is (UX walkthrough 2026-10-15): the KPI model's PLANT MTBF divides the operating
+                     hours of EVERY machine - including the ones that never failed - by the failures, so one failure in a
+                     322-machine plant reads tens of thousands of hours. Right by the model; the label now says so. */ ?>
+            <div class="stat-formula" id="plantMtbfExplain"><?php if ($kpi_mtbf === null): ?><?= __e('rpt.statistics.plant_mtbf_none') ?><?php else: ?><?= htmlspecialchars(__n('rpt.statistics.plant_mtbf_explain', (int)$plant['failures'], ['machines' => count($service)]), ENT_QUOTES, 'UTF-8') ?><?php endif; ?><br><?= __e('rpt.statistics.plant_mtbf_per_machine') ?></div>
         </div>
 
         <!-- AVAILABILITY (fleet-wide, with a failed-assets-only toggle) -->
         <div class="stat-card accent-cyan" id="availCard"
-             data-fleet="<?= $availability_fleet ?>" data-failed="<?= $availability_failed ?>">
+             data-fleet="<?= htmlspecialchars((string)($availability_fleet), ENT_QUOTES, 'UTF-8') ?>" data-failed="<?= htmlspecialchars((string)($availability_failed), ENT_QUOTES, 'UTF-8') ?>">
             <span class="stat-icon">📈</span>
-            <div class="stat-label">Availability <span id="availScopeTag" style="font-weight:600; opacity:0.65;">(fleet)</span></div>
-            <div class="stat-value" id="availValue" style="color: <?= $availability_fleet >= 90 ? '#10b981' : ($availability_fleet >= 75 ? '#f59e0b' : '#ef4444') ?>;"><?= $availability_fleet ?>%</div>
-            <div class="stat-formula">A = (Scheduled − Downtime) / Scheduled<br>
-                <a href="#" id="availToggle" onclick="toggleAvailScope(event)" style="color: var(--text-accent); text-decoration: none; border-bottom: 1px dashed;">show failed assets only</a>
+            <div class="stat-label"><?= __e('rpt.statistics.availability') ?> <span id="availScopeTag" data-cn="<?= WCC_CN ?>" data-css="font-weight:600; opacity:0.65;"><?= __e('rpt.statistics.avail_scope_fleet') ?></span></div>
+            <div class="stat-value" id="availValue" data-cn="<?= WCC_CN ?>" data-css="color: <?= $availability_fleet >= 90 ? '#10b981' : ($availability_fleet >= 75 ? '#f59e0b' : '#ef4444') ?>;"><?= htmlspecialchars((string)($availability_fleet), ENT_QUOTES, 'UTF-8') ?>%</div>
+            <div class="stat-formula"><?= __e('rpt.statistics.availability_formula') ?><br>
+                <a href="#" id="availToggle" data-cn="<?= WCC_CN ?>" data-on-click="toggleAvailScope(event)" data-css="color: var(--text-accent); text-decoration: none; border-bottom: 1px dashed;"><?= __e('rpt.statistics.avail_show_failed') ?></a>
             </div>
         </div>
 
         <!-- GHOST TIME -->
         <div class="stat-card ghost-card">
             <span class="stat-icon">👻</span>
-            <div class="stat-label">Ghost Time (Waste)</div>
-            <div class="stat-value" id="ghostVal" data-all="<?= formatTime($agg['ghost']) ?>" data-fail="<?= formatTime($aggFail['ghost']) ?>"><?= formatTime($kpi_ghost) ?></div>
-            <div class="stat-formula">Ghost = MTTR − Active Repair<span id="holdLine"<?= $kpi_hold > 0 ? '' : ' style="display:none;"' ?>><br>of which <strong>On Hold</strong>: <span id="holdVal" data-all="<?= formatTime($agg['hold']) ?>" data-fail="<?= formatTime($aggFail['hold']) ?>"><?= formatTime($kpi_hold) ?></span></span></div>
+            <div class="stat-label"><?= __e('rpt.statistics.ghost_time_waste') ?></div>
+            <div class="stat-value" id="ghostVal" data-all="<?= formatTime($agg['ghost']) ?>" data-fail="<?= formatTime($aggFail['ghost']) ?>" data-all-measured="<?= formatTime($aggMeas['ghost']) ?>" data-fail-measured="<?= formatTime($aggFailMeas['ghost']) ?>"><?= formatTime($kpi_ghost) ?></div>
+            <div class="stat-formula"><?= __e('rpt.statistics.ghost_formula') ?><span id="holdLine"<?= $kpi_hold > 0 ? '' : ' data-cn="' . WCC_CN . '" data-css="display:none;"' ?>><br><?= __e('rpt.statistics.of_which_on_hold') ?> <span id="holdVal" data-all="<?= formatTime($agg['hold']) ?>" data-fail="<?= formatTime($aggFail['hold']) ?>" data-all-measured="<?= formatTime($aggMeas['hold']) ?>" data-fail-measured="<?= formatTime($aggFailMeas['hold']) ?>"><?= formatTime($kpi_hold) ?></span></span></div>
             <p class="ghost-desc">
-                Idle time inside the repair window — waiting for spare parts, technician travel, delayed production handovers, or gaps between logged actions. The <strong>On Hold</strong> slice is time a ticket sat explicitly paused (usually awaiting parts). Minimising Ghost Time proves the workflow — not just the technicians — is efficient.
+                <?= __('rpt.statistics.idle_time_inside_the_repair') ?>
             </p>
         </div>
 
         <!-- MACHINE EXPLORER (inline, no popup, in the exact area) -->
-        <div id="machineExplorer" style="background: var(--input-bg); border: 1px solid var(--panel-border); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; min-height: 260px; grid-column: 3 / -1; align-self: start; font-size: 0.95em; overflow: hidden;">
-            <div style="font-weight: 700; color: var(--text-accent); font-size: 1.05em; margin-bottom: 8px; display:flex; align-items:center; gap:6px;">
-                🔍 Machine Explorer
+        <div id="machineExplorer" data-cn="<?= WCC_CN ?>" data-css="background: var(--input-bg); border: 1px solid var(--panel-border); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; min-height: 260px; grid-column: 3 / -1; align-self: start; font-size: 0.95em; overflow: hidden;">
+            <div data-cn="<?= WCC_CN ?>" data-css="font-weight: 700; color: var(--text-accent); font-size: 1.05em; margin-bottom: 8px; display:flex; align-items:center; gap:6px;">
+                🔍 <?= __e('rpt.statistics.machine_explorer') ?>
             </div>
 
             <!-- Wide searchbar - strictly contained inside parent for beautiful layout -->
-            <div style="width:100%; box-sizing:border-box; margin-bottom:8px;">
-                <input type="text" id="machineSearch" placeholder="Type to search machines..." 
-                       onkeyup="filterExplorerMachines()" 
-                       style="width:100%; box-sizing:border-box; padding:10px 12px; border-radius:8px; border:1px solid var(--panel-border); background:var(--panel-bg); color:var(--text-primary); font-size:1em; margin:0;">
+            <div data-cn="<?= WCC_CN ?>" data-css="width:100%; box-sizing:border-box; margin-bottom:8px;">
+                <input type="text" id="machineSearch" placeholder="<?= __e('rpt.statistics.type_to_search_machines') ?>" aria-label="<?= __e('rpt.statistics.type_to_search_machines') ?>"
+                       data-cn="<?= WCC_CN ?>" data-on-keyup="filterExplorerMachines()" 
+                       data-css="width:100%; box-sizing:border-box; padding:10px 12px; border-radius:8px; border:1px solid var(--panel-border); background:var(--panel-bg); color:var(--text-primary); font-size:1em; margin:0;">
             </div>
 
-            <div id="explorerContent" style="flex:1; overflow-y:auto; font-size:0.95em; line-height:1.3; max-height:224px;">
+            <div id="explorerContent" tabindex="0" role="region" aria-label="<?= __e('rpt.statistics.explorer_details') ?>" data-cn="<?= WCC_CN ?>" data-css="flex:1; overflow-y:auto; font-size:0.95em; line-height:1.3; max-height:224px;">
                 <!-- List view (idling or searching): exactly 7 entries visible, rest scrollable.
                      After select: full big KPIs view. -->
             </div>
@@ -1034,14 +1105,14 @@ require_once __DIR__ . '/../inc/head.php';
     <!-- ════════════════════════════════════════════════════
          SECTION: HISTORICAL TREND ANALYSIS
          ════════════════════════════════════════════════════ -->
-    <div class="section-title">📊 Historical Trend Analysis</div>
-    <div style="background: var(--input-bg); border: 1px solid var(--panel-border); border-radius: 14px; padding: 20px; margin-bottom: 30px; display: grid; grid-template-columns: 1fr 1fr; gap: 20px;">
+    <div class="section-title">📊 <?= __e('rpt.statistics.historical_trend_analysis') ?></div>
+    <div data-cn="<?= WCC_CN ?>" data-css="background: var(--input-bg); border: 1px solid var(--panel-border); border-radius: 14px; padding: 20px; margin-bottom: 30px; display: grid; grid-template-columns: 1fr 1fr; gap: 20px;">
         <!-- MDT Chart -->
-        <div style="position: relative; height: 350px;">
+        <div data-cn="<?= WCC_CN ?>" data-css="position: relative; height: 350px;">
             <canvas id="mdtChart"></canvas>
         </div>
         <!-- MTBF Chart -->
-        <div style="position: relative; height: 350px;">
+        <div data-cn="<?= WCC_CN ?>" data-css="position: relative; height: 350px;">
             <canvas id="mtbfChart"></canvas>
         </div>
     </div>
@@ -1051,31 +1122,31 @@ require_once __DIR__ . '/../inc/head.php';
          SECTION 2: PER-ASSET MTBF BREAKDOWN
          ════════════════════════════════════════════════════ -->
     <?php if (!empty($assetMTBF)): ?>
-    <div class="section-title">🏭 Per-Asset Reliability Breakdown</div>
-    <div style="background: var(--input-bg); border: 1px solid var(--panel-border); border-radius: 14px; padding: 20px; margin-bottom: 30px; overflow-x: auto;">
+    <div class="section-title">🏭 <?= __e('rpt.statistics.per_asset_reliability_breakdown') ?></div>
+    <div data-cn="<?= WCC_CN ?>" data-css="background: var(--input-bg); border: 1px solid var(--panel-border); border-radius: 14px; padding: 20px; margin-bottom: 30px; overflow-x: auto;">
         <table class="asset-table">
             <thead>
                 <tr>
-                    <th>Asset</th>
-                    <th>Failures</th>
-                    <th>Downtime (Shift-Adj.)</th>
-                    <th>Uptime</th>
-                    <th>MTBF</th>
-                    <th>Availability</th>
+                    <th><?= __e('rpt.statistics.asset') ?></th>
+                    <th><?= __e('rpt.statistics.failures') ?></th>
+                    <th><?= __e('rpt.statistics.downtime_shift_adj') ?></th>
+                    <th><?= __e('rpt.statistics.uptime') ?></th>
+                    <th><?= __e('rpt.statistics.mtbf_col') ?></th>
+                    <th><?= __e('rpt.statistics.availability') ?></th>
                 </tr>
             </thead>
             <tbody>
                 <?php foreach ($assetMTBF as $eid => $a):
-                    $a_avail = $totalScheduledMinutes > 0 ? round((($totalScheduledMinutes - $a['downtime']) / $totalScheduledMinutes) * 100, 1) : 100;
+                    $a_avail = $a['availability'];   /* the engine's, over this machine's own scheduled time (OP-98 A) */
                     $avail_color = $a_avail >= 90 ? '#10b981' : ($a_avail >= 75 ? '#f59e0b' : '#ef4444');
                 ?>
-                <tr>
-                    <td style="font-weight: 700;"><?= htmlspecialchars($a['name']) ?></td>
-                    <td style="text-align:center; color:#f87171; font-weight:700;"><?= $a['failures'] ?></td>
-                    <td><?= formatTime($a['downtime']) ?></td>
+                <tr data-equip-id="<?= (int)$eid ?>">
+                    <td data-cn="<?= WCC_CN ?>" data-css="font-weight: 700;"><?= htmlspecialchars((string)$a['name']) ?></td>
+                    <td data-cn="<?= WCC_CN ?>" data-css="text-align:center; color:#f87171; font-weight:700;"><?= htmlspecialchars((string)($a['failures']), ENT_QUOTES, 'UTF-8') ?></td>
+                    <td class="asset-downtime"><?= formatTime($a['downtime']) ?></td>
                     <td><?= formatTime($a['uptime']) ?></td>
-                    <td style="font-weight:700; color:#10b981;"><?= formatTime($a['mtbf']) ?></td>
-                    <td style="font-weight:700; color:<?= $avail_color ?>;"><?= $a_avail ?>%</td>
+                    <td data-cn="<?= WCC_CN ?>" data-css="font-weight:700; color:#10b981;"><?= formatTime($a['mtbf']) ?></td>
+                    <td data-cn="<?= WCC_CN ?>" data-css="font-weight:700; color:<?= htmlspecialchars((string)($avail_color), ENT_QUOTES, 'UTF-8') ?>;"><?= htmlspecialchars((string)($a_avail), ENT_QUOTES, 'UTF-8') ?>%</td>
                 </tr>
                 <?php endforeach; ?>
             </tbody>
@@ -1087,19 +1158,20 @@ require_once __DIR__ . '/../inc/head.php';
          SECTION 3: FAULT TYPE DISTRIBUTION
          ════════════════════════════════════════════════════ -->
     <?php if (!empty($fault_type_counts)): ?>
-    <div class="section-title">⚡ Fault Type Distribution</div>
-    <div style="background: var(--input-bg); border: 1px solid var(--panel-border); border-radius: 14px; padding: 20px; margin-bottom: 30px;">
+    <div class="section-title">⚡ <?= __e('rpt.statistics.fault_type_distribution') ?></div>
+    <p class="section-hint"><?= __e('rpt.statistics.fault_type_help') ?></p>
+    <div data-cn="<?= WCC_CN ?>" data-css="background: var(--input-bg); border: 1px solid var(--panel-border); border-radius: 14px; padding: 20px; margin-bottom: 30px;">
         <?php
             $max_ft = max($fault_type_counts);
             foreach ($fault_type_counts as $ft => $cnt):
                 $pct = $max_ft > 0 ? round(($cnt / $max_ft) * 100) : 0;
         ?>
         <div class="fault-bar-row">
-            <div class="fault-bar-label"><?= htmlspecialchars($ft) ?></div>
+            <div class="fault-bar-label"><?= htmlspecialchars(stats_fault_label((string)$ft), ENT_QUOTES, 'UTF-8') ?></div>
             <div class="fault-bar-track">
-                <div class="fault-bar-fill" style="width: <?= $pct ?>%;"></div>
+                <div class="fault-bar-fill" data-cn="<?= WCC_CN ?>" data-css="width: <?= htmlspecialchars((string)($pct), ENT_QUOTES, 'UTF-8') ?>%;"></div>
             </div>
-            <div class="fault-bar-count"><?= $cnt ?></div>
+            <div class="fault-bar-count"><?= htmlspecialchars((string)($cnt), ENT_QUOTES, 'UTF-8') ?></div>
         </div>
         <?php endforeach; ?>
     </div>
@@ -1108,10 +1180,10 @@ require_once __DIR__ . '/../inc/head.php';
     <!-- ════════════════════════════════════════════════════
          SECTION 4: TECHNICIAN WORKLOAD
          ════════════════════════════════════════════════════ -->
-    <div class="section-title">👷 Technician Workload (Utilization)</div>
+    <div class="section-title">👷 <?= __e('rpt.statistics.technician_workload_utilization') ?></div>
     <div class="workload-grid">
         <?php if (empty($tech_stats)): ?>
-            <div style="color: var(--text-secondary); padding: 10px;">No labor logged in this interval.</div>
+            <div data-cn="<?= WCC_CN ?>" data-css="color: var(--text-secondary); padding: 10px;"><?= __e('rpt.statistics.no_labour') ?></div>
         <?php else: ?>
             <?php foreach ($tech_stats as $tname => $stats):
                 $utilization  = $capacity_minutes_per_tech > 0 ? round(($stats['labor_minutes'] / $capacity_minutes_per_tech) * 100, 1) : 0;
@@ -1119,87 +1191,99 @@ require_once __DIR__ . '/../inc/head.php';
                 if ($utilization > 85)      { $bar_color = '#ef4444'; $text_color = '#ef4444'; }
                 elseif ($utilization < 40)   { $bar_color = '#10b981'; $text_color = '#10b981'; }
                 else                         { $bar_color = '#3b82f6'; $text_color = '#3b82f6'; }
+                /* Drill-down (fork F016): a card keyed on an account ('u' + tech_user_id) opens that person's
+                   tickets in the period. The id travels in a data attribute and the handler reads it from
+                   `this`, so no value is ever spliced into handler code. Cards for older rows that carry only
+                   a stamped name stay plain: matching tickets by a spelling of a name is what F016 replaced. */
+                $tech_uid_card = str_starts_with((string)$tname, 'u') ? (int)substr((string)$tname, 1) : 0;
             ?>
-            <div class="workload-card">
+            <?php if ($tech_uid_card > 0): ?>
+            <div class="workload-card clickable" role="button" tabindex="0"
+                 data-tech-uid="<?= htmlspecialchars((string)$tech_uid_card, ENT_QUOTES, 'UTF-8') ?>"
+                 data-tech-name="<?= htmlspecialchars((string)$stats['name'], ENT_QUOTES, 'UTF-8') ?>"
+                 aria-label="<?= __e('rpt.statistics.tech_tickets_aria', ['name' => (string)$stats['name']]) ?>"
+                 data-cn="<?= WCC_CN ?>" data-on-click="openTechOverlay(this)" data-on-keydown="if (event.key === 'Enter') openTechOverlay(this)">
+            <?php else: ?>
+            <div class="workload-card"><?php endif; ?>
                 <div class="workload-header">
-                    <span class="tech-name"><?= htmlspecialchars($tname) ?></span>
-                    <span class="util-pct" style="color: <?= $text_color ?>;"><?= $utilization ?>%</span>
+                    <span class="tech-name"><?= htmlspecialchars((string)$stats['name']) ?></span>
+                    <span class="util-pct" data-cn="<?= WCC_CN ?>" data-css="color: <?= htmlspecialchars((string)($text_color), ENT_QUOTES, 'UTF-8') ?>;"><?= htmlspecialchars((string)($utilization), ENT_QUOTES, 'UTF-8') ?>%</span>
                 </div>
                 <div class="workload-stats">
-                    Labor: <strong><?= formatTime($stats['labor_minutes']) ?></strong> &nbsp;|&nbsp;
-                    Interventions: <strong><?= $stats['interventions'] ?></strong>
+                    <?= __e('rpt.statistics.labor_label') ?> <strong><?= formatTime($stats['labor_minutes']) ?></strong> &nbsp;|&nbsp;
+                    <?= __e('rpt.statistics.interventions_label') ?> <strong><?= htmlspecialchars((string)($stats['interventions']), ENT_QUOTES, 'UTF-8') ?></strong>
                 </div>
                 <div class="progress-track">
-                    <div class="progress-fill" style="width: <?= $visual_width ?>%; background: <?= $bar_color ?>;"></div>
+                    <div class="progress-fill" data-cn="<?= WCC_CN ?>" data-css="width: <?= htmlspecialchars((string)($visual_width), ENT_QUOTES, 'UTF-8') ?>%; background: <?= htmlspecialchars((string)($bar_color), ENT_QUOTES, 'UTF-8') ?>;"></div>
                 </div>
             </div>
             <?php endforeach; ?>
         <?php endif; ?>
     </div>
-    <div style="font-size: 0.82em; color: var(--text-secondary); margin-top: -10px; margin-bottom: 30px;">
-        *Capacity based on single 8-hour shift per technician. Utilization calculated over <?= $working_day_count ?> working days in the interval.
+    <div data-cn="<?= WCC_CN ?>" data-css="font-size: 0.82em; color: var(--text-secondary); margin-top: -10px; margin-bottom: 30px;">
+        <?= __e('rpt.statistics.capacity_note', ['days' => (int)$working_day_count]) ?>
     </div>
 
     <!-- ════════════════════════════════════════════════════
          SECTION 5: RAW DATA LEDGERS
          ════════════════════════════════════════════════════ -->
     <details class="ledger-details">
-        <summary>📂 View Raw Data Ledgers (Tickets & Parts)</summary>
+        <summary>📂 <?= __e('rpt.statistics.view_raw_data_ledgers_tickets') ?></summary>
 
-        <h4 style="margin-top: 15px; color: var(--text-accent);">Closed Tickets Ledger</h4>
+        <h2 data-cn="<?= WCC_CN ?>" data-css="margin-top: 15px; color: var(--text-accent); font-size:1em;"><?= __e('rpt.statistics.closed_tickets_ledger') ?></h2>
         <table class="ledger-table" id="exportTable">
             <thead>
                 <tr>
-                    <th>Ticket ID</th>
-                    <th>Equipment</th>
-                    <th>Workshop</th>
-                    <th>Reported</th>
-                    <th>Priority</th>
-                    <th>Description</th>
+                    <th><?= __e('rpt.statistics.ticket_id') ?></th>
+                    <th><?= __e('rpt.statistics.equipment') ?></th>
+                    <th><?= __e('rpt.statistics.workshop') ?></th>
+                    <th><?= __e('rpt.statistics.reported') ?></th>
+                    <th><?= __e('rpt.statistics.priority') ?></th>
+                    <th><?= __e('rpt.statistics.description') ?></th>
                 </tr>
             </thead>
             <tbody>
                 <?php foreach ($tickets as $tick): ?>
                 <tr>
-                    <td style="color: var(--text-secondary); font-family: monospace; font-size: 0.9em;"><?= htmlspecialchars($tick['ticket_id']) ?></td>
-                    <td style="font-weight: 600;"><?= htmlspecialchars($tick['equip_name'] ?? $tick['equip_id']) ?></td>
-                    <td><?= htmlspecialchars($tick['workshop_name'] ?? 'N/A') ?></td>
-                    <td><?= htmlspecialchars($tick['report_date']) ?></td>
+                    <td data-cn="<?= WCC_CN ?>" data-css="color: var(--text-secondary); font-family: monospace; font-size: 0.9em;"><?= htmlspecialchars((string)$tick['ticket_id']) ?></td>
+                    <td data-cn="<?= WCC_CN ?>" data-css="font-weight: 600;"><?= htmlspecialchars($tick['equip_name'] ?? $tick['equip_id']) ?></td>
+                    <td><?= htmlspecialchars($tick['workshop_name'] ?? __('common.na')) ?></td>
+                    <td><?= htmlspecialchars((string)$tick['report_date']) ?></td>
                     <td>
                         <?php
                             $p = strtolower($tick['priority'] ?? 'normal');
                             $badge_class = "badge-{$p}";
                         ?>
-                        <span class="prio-badge <?= $badge_class ?>"><?= htmlspecialchars(ucfirst($p)) ?></span>
+                        <span class="prio-badge <?= htmlspecialchars((string)($badge_class), ENT_QUOTES, 'UTF-8') ?>"><?= htmlspecialchars(ucfirst($p)) ?></span>
                     </td>
-                    <td style="max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"><?= htmlspecialchars($tick['fault_desc'] ?? '') ?></td>
+                    <td data-cn="<?= WCC_CN ?>" data-css="max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"><?= htmlspecialchars($tick['fault_desc'] ?? '') ?></td>
                 </tr>
                 <?php endforeach; ?>
             </tbody>
         </table>
 
-        <h4 style="margin-top: 30px; color: var(--text-accent);">Parts Consumption</h4>
+        <h2 data-cn="<?= WCC_CN ?>" data-css="margin-top: 30px; color: var(--text-accent); font-size:1em;"><?= __e('rpt.statistics.parts_consumption') ?></h2>
         <table class="ledger-table" id="partsTable">
             <thead>
                 <tr>
-                    <th>Ticket ID</th>
-                    <th>Equipment</th>
-                    <th>Technician</th>
-                    <th>Parts Replaced</th>
-                    <th>Date Used</th>
+                    <th><?= __e('rpt.statistics.ticket_id') ?></th>
+                    <th><?= __e('rpt.statistics.equipment') ?></th>
+                    <th><?= __e('rpt.statistics.technician') ?></th>
+                    <th><?= __e('rpt.statistics.parts_replaced') ?></th>
+                    <th><?= __e('rpt.statistics.date_used') ?></th>
                 </tr>
             </thead>
             <tbody>
                 <?php if (empty($parts_consumed)): ?>
-                    <tr><td colspan="5" style="color: var(--text-secondary); text-align: center;">No parts consumed in this interval.</td></tr>
+                    <tr><td colspan="5" data-cn="<?= WCC_CN ?>" data-css="color: var(--text-secondary); text-align: center;"><?= __e('rpt.statistics.no_parts') ?></td></tr>
                 <?php else: ?>
                     <?php foreach ($parts_consumed as $part): ?>
                     <tr>
-                        <td style="color: var(--text-secondary); font-family: monospace; font-size: 0.9em;"><?= htmlspecialchars($part['ticket_id']) ?></td>
+                        <td data-cn="<?= WCC_CN ?>" data-css="color: var(--text-secondary); font-family: monospace; font-size: 0.9em;"><?= htmlspecialchars((string)$part['ticket_id']) ?></td>
                         <td><?= htmlspecialchars($equip_names[$part['equip_id']] ?? $part['equip_id']) ?></td>
-                        <td><?= htmlspecialchars($part['tech_name']) ?></td>
-                        <td style="font-weight: 700; color: #10b981;"><?= htmlspecialchars($part['parts_used']) ?></td>
-                        <td><?= htmlspecialchars($part['date']) ?></td>
+                        <td><?= htmlspecialchars((string)$part['tech_name']) ?></td>
+                        <td data-cn="<?= WCC_CN ?>" data-css="font-weight: 700; color: #10b981;"><?= htmlspecialchars((string)$part['parts_used']) ?></td>
+                        <td><?= htmlspecialchars((string)$part['date']) ?></td>
                     </tr>
                     <?php endforeach; ?>
                 <?php endif; ?>
@@ -1207,19 +1291,19 @@ require_once __DIR__ . '/../inc/head.php';
         </table>
     </details>
 
-</div>
+</main>
 
 <!-- ════════════════════════════════════════════════════
      SLIDE-OUT OVERLAY PANEL
      ════════════════════════════════════════════════════ -->
-<div class="overlay-backdrop" id="overlayBackdrop" onclick="closeOverlay()"></div>
+<div class="overlay-backdrop" id="overlayBackdrop" data-cn="<?= WCC_CN ?>" data-on-click="closeOverlay()"></div>
 <div class="ticket-overlay" id="ticketOverlay">
     <div class="overlay-header">
-        <div style="display:flex; align-items:center; gap:10px;">
-            <h3 id="overlayTitle">Tickets</h3>
+        <div data-cn="<?= WCC_CN ?>" data-css="display:flex; align-items:center; gap:10px;">
+            <h3 id="overlayTitle"><?= __e('rpt.statistics.tickets') ?></h3>
             <span class="overlay-count" id="overlayCount">0</span>
         </div>
-        <button class="overlay-close" onclick="closeOverlay()">&times;</button>
+        <button type="button" class="overlay-close" aria-label="<?= __e('common.close') ?>" data-cn="<?= WCC_CN ?>" data-on-click="closeOverlay()">&times;</button>
     </div>
     <div class="overlay-body" id="overlayBody"></div>
 </div>
@@ -1227,40 +1311,61 @@ require_once __DIR__ . '/../inc/head.php';
 <!-- ════════════════════════════════════════════════════
      JAVASCRIPT: CSV Export + Overlay Logic
      ════════════════════════════════════════════════════ -->
-<script>
+<script nonce="<?= WCC_CN ?>">
     // Ticket data injected from PHP
     const ticketData = <?php
         // Build a JSON-safe array of ticket info for JS
         $jsTickets = [];
         foreach ($tickets as $t) {
+            /* Who worked the ticket, as account ids (ticket_actions.tech_user_id) - the key the workload
+               cards' drill-down filters on. Rows written before tech_user_id existed contribute nothing. */
+            $ticket_techs = [];
+            foreach (($actions_by_ticket[$t['ticket_id']] ?? []) as $a) {
+                $a_uid = (int)($a['tech_user_id'] ?? 0);
+                if ($a_uid > 0) { $ticket_techs[$a_uid] = $a_uid; }
+            }
             $jsTickets[] = [
                 'id'       => $t['ticket_id'],
                 'equip_id' => (int)$t['equip_id'],
                 'equip'    => $t['equip_name'] ?? 'EQ-'.$t['equip_id'],
-                'workshop' => $t['workshop_name'] ?? 'Unassigned',
+                'workshop' => $t['workshop_name'] ?? __('rpt.statistics.unassigned_workshop'),   /* the same label the workshop list shows, so its filter matches */
                 'date'     => $t['report_date'],
                 'time'     => $t['report_time'] ?? '',
                 'priority' => $t['priority'] ?? 'normal',
                 'desc'     => $t['fault_desc'] ?? '',
-                'pic'      => $t['pic'] ?? '',
+                /* the person in charge by name, not badge (F006, display only; no match shows as stored) */
+                'pic'      => trim((string)($t['pic'] ?? '')) === '' ? '' : wcc_resolve_badge_to_name(trim((string)$t['pic'])),
                 'closed_by'=> $t['closed_by'] ?? '',
+                'techs'    => array_values($ticket_techs),
             ];
         }
-        echo json_encode($jsTickets, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT);
+        echo json_encode($jsTickets, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP);
     ?>;
+    /* The ticket id links to its report only for someone who may open it (api/report.php demands view_history). */
+    const canOpenReport = <?= can('view_history') ? 'true' : 'false' ?>;
 
-    function openOverlay(type, key) {
+    /* A technician's workload card: the account id and the label travel in the card's own data attributes. */
+    function openTechOverlay(el) {
+        if (!el) return;
+        openOverlay('tech', Number(el.getAttribute('data-tech-uid')), el.getAttribute('data-tech-name') || '');
+    }
+
+    function openOverlay(type, key, label) {
         let filtered = [];
         let title = '';
 
         if (type === 'workshop') {
-            filtered = ticketData.filter(t => t.workshop === key);
+            filtered = ticketData.filter(tk => tk.workshop === key);
             title = '🏭 ' + key;
         } else if (type === 'equip') {
             const eid = parseInt(key);
-            filtered = ticketData.filter(t => t.equip_id === eid);
-            const name = filtered.length > 0 ? filtered[0].equip : 'Equipment #' + key;
+            filtered = ticketData.filter(tk => tk.equip_id === eid);
+            const name = filtered.length > 0 ? filtered[0].equip : t('rpt.statistics.equipment_n', { id: key });
             title = '⚙️ ' + name;
+        } else if (type === 'tech') {
+            const uid = Number(key);
+            filtered = uid > 0 ? ticketData.filter(tk => Array.isArray(tk.techs) && tk.techs.includes(uid)) : [];
+            title = '👷 ' + String(label || '');
         }
 
         document.getElementById('overlayTitle').textContent = title;
@@ -1268,20 +1373,22 @@ require_once __DIR__ . '/../inc/head.php';
 
         const body = document.getElementById('overlayBody');
         if (filtered.length === 0) {
-            body.innerHTML = '<div class="overlay-empty">No tickets found.</div>';
+            body.innerHTML = '<div class="overlay-empty">' + escHtml(t('rpt.statistics.no_tickets_found')) + '</div>';
         } else {
-            body.innerHTML = filtered.map(t => {
-                const prioClass = 'badge-' + (t.priority || 'normal').toLowerCase();
+            /* Every interpolation is escHtml()'d - the id inside the report link is URL-encoded first - and the
+               priority class keeps [a-z0-9_-] only (P3-89) before it is escaped as well. */
+            body.innerHTML = filtered.map(tk => {
+                const prioClass = 'badge-' + String(tk.priority || 'normal').toLowerCase().replace(/[^a-z0-9_-]/g, '');
                 return `
                     <div class="overlay-ticket">
-                        <div class="ot-id">${escHtml(t.id)}</div>
-                        <div class="ot-equip">${escHtml(t.equip)}</div>
-                        <div class="ot-desc">${escHtml(t.desc) || '<em style="opacity:0.5;">No description</em>'}</div>
+                        <div class="ot-id">${canOpenReport ? '<a href="/api/report.php?ticket=' + escHtml(encodeURIComponent(tk.id)) + '" target="_blank" rel="noopener" title="' + escHtml(t('rpt.statistics.open_report')) + '">📄 ' + escHtml(tk.id) + '</a>' : escHtml(tk.id)}</div>
+                        <div class="ot-equip">${escHtml(tk.equip)}</div>
+                        <div class="ot-desc">${escHtml(tk.desc) || '<em data-cn="<?= WCC_CN ?>" data-css="opacity:0.5;">' + escHtml(t('rpt.statistics.no_description')) + '</em>'}</div>
                         <div class="ot-meta">
-                            <span>📅 ${escHtml(t.date)}</span>
-                            <span>🕐 ${escHtml(t.time)}</span>
-                            <span class="prio-badge ${prioClass}">${escHtml(ucfirst(t.priority))}</span>
-                            ${t.pic ? '<span>👤 ' + escHtml(t.pic) + '</span>' : ''}
+                            <span>📅 ${escHtml(tk.date)}</span>
+                            <span>🕐 ${escHtml(tk.time)}</span>
+                            <span class="prio-badge ${escHtml(prioClass)}">${escHtml(ucfirst(tk.priority))}</span>
+                            ${tk.pic ? '<span>👤 ' + escHtml(tk.pic) + '</span>' : ''}
                         </div>
                     </div>
                 `;
@@ -1304,11 +1411,10 @@ require_once __DIR__ . '/../inc/head.php';
     });
 
     // Helpers
+    /* Text and attribute safe: quotes are escaped too, so a value may sit inside an attribute. 0 is "0", not "". */
     function escHtml(str) {
-        if (!str) return '';
-        const div = document.createElement('div');
-        div.textContent = str;
-        return div.innerHTML;
+        if (str === null || str === undefined) return '';
+        return String(str).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
     }
     function ucfirst(str) {
         if (!str) return '';
@@ -1318,19 +1424,35 @@ require_once __DIR__ . '/../inc/head.php';
     // Population toggle: swap the response/repair time metrics between every repaired
     // ticket and only the failure-classified ones. Reliability (MTBF/Availability) is
     // unaffected — it is already about failures and downtime.
+    let kpiPopulation = 'all';        // 'all' | 'fail'
+    let kpiTimedOnly   = false;       // exclude stated (Quick Resolve) durations
+
+    // Exclude estimated durations from the time metrics. Reliability is untouched: a machine
+    // that stopped did stop, however the repair minutes were recorded.
+    function setEstimatedFilter(on) {
+        kpiTimedOnly = !!on;
+        setPopulation(kpiPopulation);
+    }
+
     function setPopulation(which) {
+        kpiPopulation = (which === 'fail') ? 'fail' : 'all';
         const on  = which === 'fail' ? 'popFail' : 'popAll';
         const off = which === 'fail' ? 'popAll'  : 'popFail';
         const bOn = document.getElementById(on), bOff = document.getElementById(off);
         bOn.style.background = 'var(--text-accent)';  bOn.style.color = '#0f172a';
         bOff.style.background = 'transparent';         bOff.style.color = 'var(--text-secondary)';
-        ['mdtVal','mttaVal','mttrVal','labourVal','ghostVal','holdVal'].forEach(id => {
+        // dataset keys: all | fail | allMeasured | failMeasured
+        const key = kpiPopulation + (kpiTimedOnly ? 'Measured' : '');
+        ['mdtVal','mttaVal','mttrVal','labourVal','ghostVal','holdVal','holdPreVal'].forEach(id => {
             const el = document.getElementById(id);
-            if (el) el.textContent = el.dataset[which === 'fail' ? 'fail' : 'all'];
+            if (el && el.dataset[key] !== undefined) el.textContent = el.dataset[key];
         });
         const holdVal = document.getElementById('holdVal');
         const holdLine = document.getElementById('holdLine');
         if (holdVal && holdLine) holdLine.style.display = /^0h 0m$/.test(holdVal.textContent.trim()) ? 'none' : '';
+        const holdPreVal = document.getElementById('holdPreVal');
+        const holdPreLine = document.getElementById('holdPreLine');
+        if (holdPreVal && holdPreLine) holdPreLine.style.display = /^0h 0m$/.test(holdPreVal.textContent.trim()) ? 'none' : '';
     }
 
     // Availability headline: swap between whole-fleet (standard) and failed-assets-only.
@@ -1343,8 +1465,8 @@ require_once __DIR__ . '/../inc/head.php';
         const val = document.getElementById('availValue');
         val.textContent = pct + '%';
         val.style.color = pct >= 90 ? '#10b981' : (pct >= 75 ? '#f59e0b' : '#ef4444');
-        document.getElementById('availScopeTag').textContent = availShowFailed ? '(failed only)' : '(fleet)';
-        document.getElementById('availToggle').textContent = availShowFailed ? 'show whole fleet' : 'show failed assets only';
+        document.getElementById('availScopeTag').textContent = t(availShowFailed ? 'rpt.statistics.avail_scope_failed' : 'rpt.statistics.avail_scope_fleet');
+        document.getElementById('availToggle').textContent = t(availShowFailed ? 'rpt.statistics.avail_show_fleet' : 'rpt.statistics.avail_show_failed');
     }
 
     // CSV Export
@@ -1370,9 +1492,17 @@ require_once __DIR__ . '/../inc/head.php';
         link.click();
         document.body.removeChild(link);
     }
-</script>
 
-<script>
+    </script>
+
+<style nonce="<?= WCC_CN ?>">
+    @keyframes dailyToastIn {
+        from { opacity: 0; transform: translateX(40px); }
+        to   { opacity: 1; transform: translateX(0); }
+    }
+</style>
+
+<script nonce="<?= WCC_CN ?>">
 // Inline Machine Explorer (no popup) - matches user drawings
 const assetData = <?= $assetMetricsJson ? $assetMetricsJson : '[]' ?>;
 let explorerSelected = null;
@@ -1399,7 +1529,7 @@ function renderExplorerList(machines, container) {
     container.style.maxHeight = '224px';  // show only 7 entries, rest scrollable
     container.style.overflowY = 'auto';
     if (!machines.length) {
-        container.innerHTML = '<div style="color:var(--text-secondary); padding:4px 6px; font-size:0.95em;">No matches.</div>';
+        container.innerHTML = '<div data-cn="<?= WCC_CN ?>" data-css="color:var(--text-secondary); padding:4px 6px; font-size:0.95em;">' + escHtml(t('rpt.statistics.no_matches')) + '</div>';
         return;
     }
     machines.forEach(m => {
@@ -1407,13 +1537,13 @@ function renderExplorerList(machines, container) {
         div.style.cssText = 'padding:6px 8px; margin:2px 0; cursor:pointer; display:flex; justify-content:space-between; align-items:center; font-size:0.95em; border-radius:4px; min-height:28px;';
         div.onmouseenter = () => div.style.background = 'rgba(255,255,255,0.06)';
         div.onmouseleave = () => div.style.background = 'transparent';
-        const mtbfStr = formatTimeJS(m.mtbf || 0);
-        const esc = (typeof escapeHtml === 'function') ? escapeHtml : (s) => String(s ?? '');
+        const mtbfStr = m.mtbf === null || m.mtbf === undefined ? '—' : formatTimeJS(m.mtbf);   /* the failure count beside it already says why */
+        const esc = (typeof escapeHtml === 'function') ? escapeHtml : (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
         div.innerHTML = `
-            <span style="font-weight:600;">${esc(m.name || 'Unknown')}</span>
-            <span style="display:flex; gap:8px; font-size:0.9em;">
-                <span style="color:#f87171;">${esc(m.failures || 0)} fails</span>
-                <span style="color:#10b981; font-weight:700;">${esc(mtbfStr)}</span>
+            <span data-cn="<?= WCC_CN ?>" data-css="font-weight:600;">${esc(m.name || t('rpt.statistics.unknown_machine'))}</span>
+            <span data-cn="<?= WCC_CN ?>" data-css="display:flex; gap:8px; font-size:0.9em;">
+                <span data-cn="<?= WCC_CN ?>" data-css="color:#f87171;">${esc(tn('rpt.statistics.n_failures', m.failures || 0))}</span>
+                <span data-cn="<?= WCC_CN ?>" data-css="color:#10b981; font-weight:700;">${esc(mtbfStr)}</span>
             </span>
         `;
         div.onclick = () => selectExplorerMachine(m);
@@ -1424,7 +1554,7 @@ function renderExplorerList(machines, container) {
 function selectExplorerMachine(machine) {
     explorerSelected = machine;
     const container = document.getElementById('explorerContent');
-    const mtbfStr = formatTimeJS(machine.mtbf || 0);
+    const mtbfStr = machine.mtbf === null || machine.mtbf === undefined ? t('rpt.statistics.no_failures') : formatTimeJS(machine.mtbf);
     const mttrStr = formatTimeJS(machine.mttr || 0);
     const failStr = machine.failures || 0;
     const downStr = formatTimeJS(machine.downtime || 0);
@@ -1433,47 +1563,47 @@ function selectExplorerMachine(machine) {
     container.style.maxHeight = 'none';
     container.style.overflowY = 'visible';
 
-    const escM = (typeof escapeHtml === 'function') ? escapeHtml : (s) => String(s ?? '');
+    /* every interpolation goes through escHtml(), labels included: they come from the language pack */
     container.innerHTML = `
         <!-- Locked header -->
-        <div style="background: rgba(16,185,129,0.08); border: 1px solid rgba(16,185,129,0.25); border-radius: 8px; padding: 8px 10px; margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center;">
+        <div data-cn="<?= WCC_CN ?>" data-css="background: rgba(16,185,129,0.08); border: 1px solid rgba(16,185,129,0.25); border-radius: 8px; padding: 8px 10px; margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center;">
             <div>
-                <div style="font-size: 0.7em; color: var(--text-secondary); font-weight: 600;">LOCKED MACHINE</div>
-                <div style="font-size: 1.15em; font-weight: 800; color: var(--text-accent);">${escM(machine.name || 'Unknown')}</div>
+                <div data-cn="<?= WCC_CN ?>" data-css="font-size: 0.7em; color: var(--text-secondary); font-weight: 600;">${escHtml(t('rpt.statistics.locked_machine'))}</div>
+                <div data-cn="<?= WCC_CN ?>" data-css="font-size: 1.15em; font-weight: 800; color: var(--text-accent);">${escHtml(machine.name || t('rpt.statistics.unknown_machine'))}</div>
             </div>
-            <button onclick="unlockExplorerMachine(); event.stopImmediatePropagation();" 
-                    style="background: none; border: 1px solid #ef4444; color: #ef4444; padding: 4px 8px; border-radius: 6px; font-size: 0.8em; cursor: pointer; display: flex; align-items: center; gap: 4px; white-space: nowrap;">
-                🔓 Unlock
+            <button data-cn="<?= WCC_CN ?>" data-on-click="unlockExplorerMachine(); event.stopImmediatePropagation();" 
+                    data-css="background: none; border: 1px solid #ef4444; color: #ef4444; padding: 4px 8px; border-radius: 6px; font-size: 0.8em; cursor: pointer; display: flex; align-items: center; gap: 4px; white-space: nowrap;">
+                🔓 ${escHtml(t('rpt.statistics.unlock'))}
             </button>
         </div>
 
         <!-- Big Individual KPIs (first attempt style - large & prominent) -->
-        <div style="font-size: 0.75em; color: var(--text-secondary); margin-bottom: 6px; font-weight: 600;">INDIVIDUAL METRICS FOR THIS MACHINE</div>
+        <div data-cn="<?= WCC_CN ?>" data-css="font-size: 0.75em; color: var(--text-secondary); margin-bottom: 6px; font-weight: 600;">${escHtml(t('rpt.statistics.machine_metrics'))}</div>
         
-        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
+        <div data-cn="<?= WCC_CN ?>" data-css="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
             <!-- Big MTBF -->
-            <div style="background: var(--panel-bg); border: 1px solid rgba(16,185,129,0.3); border-radius: 8px; padding: 10px; text-align: center;">
-                <div style="font-size: 0.65em; color: #10b981; font-weight: 700; letter-spacing: 0.5px;">MTBF</div>
-                <div style="font-size: 1.9em; font-weight: 900; color: #10b981; line-height: 1.1; margin: 4px 0;">${mtbfStr}</div>
-                <div style="font-size: 0.6em; color: var(--text-secondary);">Mean Time Between Failures</div>
+            <div data-cn="<?= WCC_CN ?>" data-css="background: var(--panel-bg); border: 1px solid rgba(16,185,129,0.3); border-radius: 8px; padding: 10px; text-align: center;">
+                <div data-cn="<?= WCC_CN ?>" data-css="font-size: 0.65em; color: #10b981; font-weight: 700; letter-spacing: 0.5px;">${escHtml(t('rpt.statistics.mtbf_col'))}</div>
+                <div data-cn="<?= WCC_CN ?>" data-css="font-size: 1.9em; font-weight: 900; color: #10b981; line-height: 1.1; margin: 4px 0;">${escHtml(mtbfStr)}</div>
+                <div data-cn="<?= WCC_CN ?>" data-css="font-size: 0.6em; color: var(--text-secondary);">${escHtml(t('rpt.statistics.mtbf_long'))}</div>
             </div>
 
             <!-- Big MTTR -->
-            <div style="background: var(--panel-bg); border: 1px solid rgba(234,179,8,0.3); border-radius: 8px; padding: 10px; text-align: center;">
-                <div style="font-size: 0.65em; color: #eab308; font-weight: 700; letter-spacing: 0.5px;">MTTR</div>
-                <div style="font-size: 1.9em; font-weight: 900; color: #eab308; line-height: 1.1; margin: 4px 0;">${mttrStr}</div>
-                <div style="font-size: 0.6em; color: var(--text-secondary);">Mean Time To Repair</div>
+            <div data-cn="<?= WCC_CN ?>" data-css="background: var(--panel-bg); border: 1px solid rgba(234,179,8,0.3); border-radius: 8px; padding: 10px; text-align: center;">
+                <div data-cn="<?= WCC_CN ?>" data-css="font-size: 0.65em; color: #eab308; font-weight: 700; letter-spacing: 0.5px;">${escHtml(t('rpt.statistics.mttr_col'))}</div>
+                <div data-cn="<?= WCC_CN ?>" data-css="font-size: 1.9em; font-weight: 900; color: #eab308; line-height: 1.1; margin: 4px 0;">${escHtml(mttrStr)}</div>
+                <div data-cn="<?= WCC_CN ?>" data-css="font-size: 0.6em; color: var(--text-secondary);">${escHtml(t('rpt.statistics.mttr_long'))}</div>
             </div>
         </div>
 
-        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px;">
-            <div style="background: var(--panel-bg); border: 1px solid var(--panel-border); border-radius: 8px; padding: 8px; text-align: center;">
-                <div style="font-size: 0.6em; color: var(--text-secondary); font-weight: 600;">FAILURES</div>
-                <div style="font-size: 1.4em; font-weight: 800; color: var(--text-primary);">${failStr}</div>
+        <div data-cn="<?= WCC_CN ?>" data-css="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px;">
+            <div data-cn="<?= WCC_CN ?>" data-css="background: var(--panel-bg); border: 1px solid var(--panel-border); border-radius: 8px; padding: 8px; text-align: center;">
+                <div data-cn="<?= WCC_CN ?>" data-css="font-size: 0.6em; color: var(--text-secondary); font-weight: 600;">${escHtml(t('rpt.statistics.failures'))}</div>
+                <div data-cn="<?= WCC_CN ?>" data-css="font-size: 1.4em; font-weight: 800; color: var(--text-primary);">${escHtml(failStr)}</div>
             </div>
-            <div style="background: var(--panel-bg); border: 1px solid var(--panel-border); border-radius: 8px; padding: 8px; text-align: center;">
-                <div style="font-size: 0.6em; color: var(--text-secondary); font-weight: 600;">DOWNTIME</div>
-                <div style="font-size: 1.4em; font-weight: 800; color: var(--text-primary);">${downStr}</div>
+            <div data-cn="<?= WCC_CN ?>" data-css="background: var(--panel-bg); border: 1px solid var(--panel-border); border-radius: 8px; padding: 8px; text-align: center;">
+                <div data-cn="<?= WCC_CN ?>" data-css="font-size: 0.6em; color: var(--text-secondary); font-weight: 600;">${escHtml(t('rpt.statistics.downtime_shift_adj'))}</div>
+                <div data-cn="<?= WCC_CN ?>" data-css="font-size: 1.4em; font-weight: 800; color: var(--text-primary);">${escHtml(downStr)}</div>
             </div>
         </div>
     `;
@@ -1487,19 +1617,24 @@ function unlockExplorerMachine() {
     renderExplorerList(assetData, container);
 }
 
-// init the list (populates with all machines on load)
-(function initExplorer() {
+// init the list (populates with all machines on load). After DOMContentLoaded: this block runs while the page is
+// still parsing, and t() / tn() come from the deferred i18n scripts - rendering here threw "tn is not defined" (e2e
+// console sweep, 2026-10-15), the same trap as R23 on the schedule editor.
+document.addEventListener('DOMContentLoaded', function initExplorer() {
     const container = document.getElementById('explorerContent');
     if (container && typeof assetData !== 'undefined' && assetData.length) {
         renderExplorerList(assetData, container);
     }
-})();
+});
 
 // ── FETCH & RENDER CHARTS ────────────────────────────────────
 (async function initCharts() {
+    /* t() comes from the deferred i18n scripts: when they load slower than the figures, the charts stayed empty (e2e, 2026-12-30) */
+    const translated = new Promise(function (done) { document.addEventListener('DOMContentLoaded', done, { once: true }); });
     try {
         const response = await fetch('/api/get_historical_kpis.php');
         const json = await response.json();
+        await translated;
         
         if (json.status !== 'success') {
             console.error('Failed to load chart data:', json.message);
@@ -1526,37 +1661,37 @@ function unlockExplorerMachine() {
             const weekly = data.weekly[monthLabel];
             
             if (!weekly || !weekly.length) {
-                showToast('No data for ' + monthLabel, 'info');
+                showToast(t('stats.no_data_month', { month: monthLabel }), 'info');
                 return;
             }
 
-            document.getElementById('weeklyModalTitle').innerText = `${monthLabel} — ${type} Breakdown`;
+            document.getElementById('weeklyModalTitle').textContent = t('rpt.statistics.breakdown_title', { month: monthLabel, kpi: type });
             
             let html = '';
             if (type === 'MTBF') {
-                html = `<table class="ledger-table" style="width:100%; border-collapse:collapse; font-size:0.9em; text-align:left;">
-                    <thead><tr><th style="padding-bottom:8px; border-bottom:1px solid var(--panel-border); color:var(--text-secondary);">Week</th><th style="padding-bottom:8px; border-bottom:1px solid var(--panel-border); color:var(--text-secondary);">Failures</th><th style="padding-bottom:8px; border-bottom:1px solid var(--panel-border); color:var(--text-secondary);">MTBF (Hours)</th></tr></thead>
+                html = `<table class="ledger-table" data-cn="<?= WCC_CN ?>" data-css="width:100%; border-collapse:collapse; font-size:0.9em; text-align:left;">
+                    <thead><tr><th data-cn="<?= WCC_CN ?>" data-css="padding-bottom:8px; border-bottom:1px solid var(--panel-border); color:var(--text-secondary);">${escHtml(t('rpt.statistics.week'))}</th><th data-cn="<?= WCC_CN ?>" data-css="padding-bottom:8px; border-bottom:1px solid var(--panel-border); color:var(--text-secondary);">${escHtml(t('rpt.statistics.failures'))}</th><th data-cn="<?= WCC_CN ?>" data-css="padding-bottom:8px; border-bottom:1px solid var(--panel-border); color:var(--text-secondary);">${escHtml(t('rpt.statistics.mtbf_hours'))}</th></tr></thead>
                     <tbody>`;
                 
                 weekly.forEach(w => {
                     html += `<tr>
-                        <td style="padding:4px 0;">${w.week}</td>
-                        <td style="color:var(--danger); font-weight:bold; padding:4px 0;">${w.failures}</td>
-                        <td style="padding:4px 0; color:var(--success); font-weight:bold;">${w.mtbf === null || w.mtbf === undefined ? '<span style="color:var(--text-muted); font-weight:normal;">no failures</span>' : w.mtbf + 'h'}</td>
+                        <td data-cn="<?= WCC_CN ?>" data-css="padding:4px 0;">${w.week}</td>
+                        <td data-cn="<?= WCC_CN ?>" data-css="color:var(--danger); font-weight:bold; padding:4px 0;">${w.failures}</td>
+                        <td data-cn="<?= WCC_CN ?>" data-css="padding:4px 0; color:var(--success); font-weight:bold;">${w.mtbf === null || w.mtbf === undefined ? '<span data-cn="<?= WCC_CN ?>" data-css="color:var(--text-muted); font-weight:normal;">' + escHtml(t('rpt.statistics.no_failures')) + '</span>' : w.mtbf + 'h'}</td>
                     </tr>`;
                 });
             } else {
-                html = `<table class="ledger-table" style="width:100%; border-collapse:collapse; font-size:0.9em; text-align:left;">
-                    <thead><tr><th style="padding-bottom:8px; border-bottom:1px solid var(--panel-border); color:var(--text-secondary);">Week</th><th style="padding-bottom:8px; border-bottom:1px solid var(--panel-border); color:var(--text-secondary);">Failures</th><th style="padding-bottom:8px; border-bottom:1px solid var(--panel-border); color:var(--text-secondary);">MTTA</th><th style="padding-bottom:8px; border-bottom:1px solid var(--panel-border); color:var(--text-secondary);">MTTR</th><th style="padding-bottom:8px; border-bottom:1px solid var(--panel-border); color:var(--text-secondary);">MDT</th></tr></thead>
+                html = `<table class="ledger-table" data-cn="<?= WCC_CN ?>" data-css="width:100%; border-collapse:collapse; font-size:0.9em; text-align:left;">
+                    <thead><tr><th data-cn="<?= WCC_CN ?>" data-css="padding-bottom:8px; border-bottom:1px solid var(--panel-border); color:var(--text-secondary);">${escHtml(t('rpt.statistics.week'))}</th><th data-cn="<?= WCC_CN ?>" data-css="padding-bottom:8px; border-bottom:1px solid var(--panel-border); color:var(--text-secondary);">${escHtml(t('rpt.statistics.failures'))}</th><th data-cn="<?= WCC_CN ?>" data-css="padding-bottom:8px; border-bottom:1px solid var(--panel-border); color:var(--text-secondary);">${escHtml(t('rpt.statistics.mtta_col'))}</th><th data-cn="<?= WCC_CN ?>" data-css="padding-bottom:8px; border-bottom:1px solid var(--panel-border); color:var(--text-secondary);">${escHtml(t('rpt.statistics.mttr_col'))}</th><th data-cn="<?= WCC_CN ?>" data-css="padding-bottom:8px; border-bottom:1px solid var(--panel-border); color:var(--text-secondary);">${escHtml(t('rpt.statistics.mdt_col'))}</th></tr></thead>
                     <tbody>`;
                 
                 weekly.forEach(w => {
                     html += `<tr>
-                        <td style="padding:4px 0;">${w.week}</td>
-                        <td style="color:var(--danger); font-weight:bold; padding:4px 0;">${w.failures}</td>
-                        <td style="padding:4px 0;">${w.mttd}m</td>
-                        <td style="padding:4px 0;">${w.mttr}m</td>
-                        <td style="padding:4px 0;">${w.mdt}m</td>
+                        <td data-cn="<?= WCC_CN ?>" data-css="padding:4px 0;">${w.week}</td>
+                        <td data-cn="<?= WCC_CN ?>" data-css="color:var(--danger); font-weight:bold; padding:4px 0;">${w.failures}</td>
+                        <td data-cn="<?= WCC_CN ?>" data-css="padding:4px 0;">${w.mttd}m</td>
+                        <td data-cn="<?= WCC_CN ?>" data-css="padding:4px 0;">${w.mttr}m</td>
+                        <td data-cn="<?= WCC_CN ?>" data-css="padding:4px 0;">${w.mdt}m</td>
                     </tr>`;
                 });
             }
@@ -1592,7 +1727,7 @@ function unlockExplorerMachine() {
                 labels: labels,
                 datasets: [
                     {
-                        label: 'Real MTTA',
+                        label: t('rpt.statistics.chart_real_mtta'),
                         data: data.monthly.map(m => m.real_mttd),
                         borderColor: neonBlue,
                         backgroundColor: neonBlue,
@@ -1605,7 +1740,7 @@ function unlockExplorerMachine() {
                         tension: 0.3
                     },
                     {
-                        label: 'Target MTTA',
+                        label: t('rpt.statistics.chart_target_mtta'),
                         data: data.monthly.map(m => m.target_mttd),
                         borderColor: 'rgba(56, 189, 248, 0.3)',
                         borderWidth: 1,
@@ -1613,7 +1748,7 @@ function unlockExplorerMachine() {
                         pointRadius: 0
                     },
                     {
-                        label: 'Real MTTR',
+                        label: t('rpt.statistics.chart_real_mttr'),
                         data: data.monthly.map(m => m.real_mttr),
                         borderColor: neonOrange,
                         backgroundColor: neonOrange,
@@ -1626,7 +1761,7 @@ function unlockExplorerMachine() {
                         tension: 0.3
                     },
                     {
-                        label: 'Target MTTR',
+                        label: t('rpt.statistics.chart_target_mttr'),
                         data: data.monthly.map(m => m.target_mttr),
                         borderColor: 'rgba(251, 146, 60, 0.3)',
                         borderWidth: 1,
@@ -1640,7 +1775,7 @@ function unlockExplorerMachine() {
                 maintainAspectRatio: false,
                 plugins: {
                     legend: { position: 'top' },
-                    title: { display: true, text: 'Mean Down Time (MDT) Components (Minutes)', color: '#fff', font: { size: 14 } }
+                    title: { display: true, text: t('rpt.statistics.chart_mdt_title'), color: '#fff', font: { size: 14 } }
                 },
                 scales: {
                     y: { beginAtZero: true, grid: { color: 'rgba(255,255,255,0.05)' } },
@@ -1659,7 +1794,7 @@ function unlockExplorerMachine() {
                 labels: labels,
                 datasets: [
                     {
-                        label: 'Real MTBF',
+                        label: t('rpt.statistics.chart_real_mtbf'),
                         data: data.monthly.map(m => m.real_mtbf),
                         borderColor: neonGreen,
                         backgroundColor: neonGreen,
@@ -1672,7 +1807,7 @@ function unlockExplorerMachine() {
                         tension: 0.3
                     },
                     {
-                        label: 'Target MTBF',
+                        label: t('rpt.statistics.chart_target_mtbf'),
                         data: data.monthly.map(m => m.target_mtbf),
                         borderColor: 'rgba(52, 211, 153, 0.3)',
                         borderWidth: 1,
@@ -1686,7 +1821,7 @@ function unlockExplorerMachine() {
                 maintainAspectRatio: false,
                 plugins: {
                     legend: { position: 'top' },
-                    title: { display: true, text: 'Operations MTBF (Hours)', color: '#fff', font: { size: 14 } }
+                    title: { display: true, text: t('rpt.statistics.chart_mtbf_title'), color: '#fff', font: { size: 14 } }
                 },
                 scales: {
                     y: { beginAtZero: true, grid: { color: 'rgba(255,255,255,0.05)' } },
@@ -1715,10 +1850,10 @@ window.addEventListener('click', function(e) {
 <!-- Weekly Breakdown Modal (Localized Mini Pop-up) -->
 <!-- Themed via tokens: this panel hardcoded a dark navy background and pale text,
      so in light mode it rendered as a dark slab over a light page. -->
-<div id="weeklyModal" style="display:none; z-index: 100000; position: fixed; background: var(--modal-bg); color: var(--text-primary); padding: 14px 16px; border-radius: var(--radius-md, 8px); font-size: 0.82em; width: 340px; height: auto; box-shadow: var(--shadow-2, 0 15px 40px rgba(0,0,0,0.35)); border: 1px solid var(--panel-border); text-align: left;">
-    <span onclick="document.getElementById('weeklyModal').style.display='none'" style="position: absolute; right: 10px; top: 10px; font-size: 18px; cursor: pointer; color: var(--text-secondary);">&times;</span>
-    <h3 id="weeklyModalTitle" style="color: var(--text-accent); margin-top: 0; margin-bottom: 12px; font-size: 1.1em;">Weekly Breakdown</h3>
-    <div id="weeklyModalBody" style="margin-top: 5px; font-size: 1em; max-height: 400px; overflow-y: auto;">
+<div id="weeklyModal" data-cn="<?= WCC_CN ?>" data-css="display:none; z-index: 100000; position: fixed; background: var(--modal-bg); color: var(--text-primary); padding: 14px 16px; border-radius: var(--radius-md, 8px); font-size: 0.82em; width: 340px; height: auto; box-shadow: var(--shadow-2, 0 15px 40px rgba(0,0,0,0.35)); border: 1px solid var(--panel-border); text-align: left;">
+    <button type="button" aria-label="<?= __e('common.close') ?>" data-cn="<?= WCC_CN ?>" data-on-click="document.getElementById('weeklyModal').style.display='none'" data-css="position: absolute; inset-inline-end: 10px; top: 10px; font-size: 18px; cursor: pointer; color: var(--text-secondary); background: none; border: none; padding: 0; line-height: 1;">&times;</button>
+    <h3 id="weeklyModalTitle" data-cn="<?= WCC_CN ?>" data-css="color: var(--text-accent); margin-top: 0; margin-bottom: 12px; font-size: 1.1em;"><?= __e('rpt.statistics.weekly_breakdown') ?></h3>
+    <div id="weeklyModalBody" data-cn="<?= WCC_CN ?>" data-css="margin-top: 5px; font-size: 1em; max-height: 400px; overflow-y: auto;">
         <!-- Populated via JS -->
     </div>
 </div>

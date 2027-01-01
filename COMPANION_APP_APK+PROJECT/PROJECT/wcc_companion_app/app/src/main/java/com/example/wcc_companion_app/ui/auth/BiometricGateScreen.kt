@@ -14,7 +14,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -30,13 +30,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
+import com.example.wcc_companion_app.R
 import com.example.wcc_companion_app.data.security.DeviceBiometricLock
-import com.example.wcc_companion_app.ui.theme.WccPrimary
 
 /**
  * Full-screen device lock gate before [AppShell].
@@ -46,6 +47,8 @@ import com.example.wcc_companion_app.ui.theme.WccPrimary
 fun BiometricGateScreen(
     onUnlocked: () -> Unit,
     onUsePassword: () -> Unit,
+    /** CA-12: a paired phone has no password - this fallback would only unpair it. The prompt's device PIN still works. */
+    showPasswordFallback: Boolean = true,
 ) {
     val context = LocalContext.current
     val activity = context as? FragmentActivity
@@ -53,9 +56,14 @@ fun BiometricGateScreen(
     var promptNonce by remember { mutableStateOf(0) }
 
     fun launchPrompt() {
+        // Already trusted this process (e.g. after rotation recreation) — skip sheet.
+        if (DeviceBiometricLock.processUnlocked) {
+            onUnlocked()
+            return
+        }
         val act = activity
         if (act == null) {
-            errorText = "Cannot open biometric prompt on this screen."
+            errorText = context.getString(R.string.biometric_unavailable)
             return
         }
         errorText = null
@@ -63,7 +71,7 @@ fun BiometricGateScreen(
             activity = act,
             onSuccess = onUnlocked,
             onError = { errorText = it },
-            onCancel = { errorText = "Unlock cancelled" },
+            onCancel = { errorText = context.getString(R.string.biometric_cancelled) },
         )
     }
 
@@ -74,7 +82,13 @@ fun BiometricGateScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+            .background(
+                com.example.wcc_companion_app.ui.theme.LocalWccGlass.current.isDark.let { dark ->
+                    androidx.compose.ui.graphics.Brush.verticalGradient(
+                        listOf(com.example.wcc_companion_app.ui.theme.WccCanvas.top(dark), com.example.wcc_companion_app.ui.theme.WccCanvas.bottom(dark))
+                    )
+                }
+            )
             .statusBarsPadding()
             .padding(24.dp),
         contentAlignment = Alignment.Center
@@ -88,59 +102,51 @@ fun BiometricGateScreen(
                 modifier = Modifier
                     .size(88.dp)
                     .clip(CircleShape)
-                    .background(WccPrimary.copy(alpha = 0.15f)),
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    Icons.Default.Fingerprint,
+                    Icons.Rounded.Fingerprint,
                     contentDescription = null,
-                    tint = WccPrimary,
+                    tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(48.dp)
                 )
             }
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                "App locked on this device",
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Black,
-                color = MaterialTheme.colorScheme.primary,
+                stringResource(R.string.biometric_gate_title),
+                style = com.example.wcc_companion_app.ui.theme.LocalWccType.current.panelTitle,
+                color = com.example.wcc_companion_app.ui.theme.LocalWccGlass.current.text,
                 textAlign = TextAlign.Center
             )
             Text(
-                "Fingerprint, face, or device PIN unlocks the floor app. " +
-                    "This setting never leaves the handset — no plant DB sync.",
-                fontSize = 14.sp,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
+                stringResource(R.string.biometric_gate_body),
+                style = com.example.wcc_companion_app.ui.theme.LocalWccType.current.body,
+                color = com.example.wcc_companion_app.ui.theme.LocalWccGlass.current.text2,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.padding(horizontal = 12.dp)
             )
             if (!errorText.isNullOrBlank()) {
                 Text(
                     errorText!!,
-                    color = MaterialTheme.colorScheme.error,
-                    fontSize = 13.sp,
-                    textAlign = TextAlign.Center,
-                    fontWeight = FontWeight.SemiBold
+                    style = com.example.wcc_companion_app.ui.theme.LocalWccType.current.small,
+                    color = com.example.wcc_companion_app.ui.theme.toneText(com.example.wcc_companion_app.ui.theme.WccStatus.Red, com.example.wcc_companion_app.ui.theme.LocalWccGlass.current.isDark),
+                    textAlign = TextAlign.Center
                 )
             }
             Spacer(modifier = Modifier.height(16.dp))
-            Button(
+            com.example.wcc_companion_app.ui.components.WccPrimaryButton(
+                label = stringResource(R.string.biometric_unlock),
                 onClick = { promptNonce++ },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp),
-                shape = RoundedCornerShape(14.dp)
-            ) {
-                Text("Unlock", fontWeight = FontWeight.Bold)
-            }
-            OutlinedButton(
-                onClick = onUsePassword,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp),
-                shape = RoundedCornerShape(14.dp)
-            ) {
-                Text("Use password instead", fontWeight = FontWeight.SemiBold)
+                modifier = Modifier.fillMaxWidth(),
+                height = 52.dp,
+            )
+            if (showPasswordFallback) {
+                com.example.wcc_companion_app.ui.ppr.GlassButton(
+                    stringResource(R.string.biometric_use_password),
+                    Modifier.fillMaxWidth(),
+                    onUsePassword,
+                )
             }
         }
     }

@@ -47,6 +47,18 @@ function wcc_client_ip(): string
 {
     $remote = (string)($_SERVER['REMOTE_ADDR'] ?? '0.0.0.0');
 
+    /* The REST v1 gateways (api/_rest_kit.php rest_legacy_call) serve a route by calling the legacy endpoint over
+       loopback, so every v1 caller arrived as 127.0.0.1: anonymous LAN callers of /api/ppr/v1/health and
+       /api/ppcl/v1/health got the loopback-only detail (user count, database name, record counter - A35's
+       protected payload), and every device login through v1 shared one failed-login throttle (2026-10-14). The
+       gateway now names the client it is serving in X-WCC-Gateway-Client, set by the gateway itself (it forwards
+       no other client header). It is believed ONLY when the direct peer is this machine - a remote caller who
+       sends the header is judged by its own address as before. */
+    if (in_array($remote, ['127.0.0.1', '::1', '0:0:0:0:0:0:0:1'], true)) {
+        $gw = trim((string)($_SERVER['HTTP_X_WCC_GATEWAY_CLIENT'] ?? ''));
+        if ($gw !== '' && filter_var($gw, FILTER_VALIDATE_IP)) { return substr($gw, 0, 45); }
+    }
+
     $trusted = getenv('WCC_TRUSTED_PROXIES');
     if ($trusted !== false && $trusted !== '') {
         foreach (explode(',', $trusted) as $range) {

@@ -1,108 +1,75 @@
-# Key Business Flows
+# The main workflows
 
-## 1. Ticket Lifecycle (Core CMMS Flow)
-1. **Register** (`register.php` or API)
-   - Operator selects equipment/line.
-   - Enters fault description, priority, announced_by.
-   - Creates record in `active_tickets`.
+For each one: the steps, the states in the database, and the files that hold the rules. Read the comment at the top of a
+rule file before you change it: it says what the rule is for.
 
-2. **View & Assign** (`active_tickets.php`)
-   - Technicians see open/pending tickets.
-   - Can filter, search.
+## A ticket
 
-3. **Takeover** (`takeover.php`)
-   - Technician claims the ticket.
-   - Starts tracking time.
+1. **Report.** `register.php`, or `register_s1.php` when the site uses the one-pass form; REST `POST /api/v1/tickets`.
+   The id is `TK-` and the time of the report, `TK-YYMMDD-HHMMSS` (`inc/ticketid.php`). A machine with an open ticket does not get a second one: the report is
+   added to it, or it is voided with a reason (`inc/ticket_guard.php`).
+2. **Repair.** `_maint/takeover.php` writes actions with their start and end (`ticket_actions`). It can finish, escalate
+   or hold (`inc/ticket_hold.php`). Parts used leave the stock (`inc/parts_consume.php`).
+3. **Sign-off.** `_maint/closeout.php`. Closing is one function for every way a ticket can close (`inc/ticket_close.php`).
 
-4. **Perform Work**
-   - Log actions in `ticket_actions` (time, parts, notes).
-   - Can escalate, add more work.
+`active_tickets.status`: `OPEN`, `PENDING` (repaired, waits for the sign-off), `ESCALATED`, `HOLD`, `CLOSED`, `VOIDED`. A
+closed ticket stays in the same table. A voided one counts in no figure (`inc/ticket_void.php`).
 
-5. **Closeout** (`closeout.php`)
-   - Final review.
-   - Record total time, parts used, root cause hints.
-   - Change status to CLOSED.
-   - Ticket moves to history view.
+How many steps a ticket has is the site's choice (`inc/ticket_workflow.php`, setting `ticket_workflow_mode`): 1 = reported
+and finished on one form, 2 = finishing closes it, 3 = finishing sends it to the sign-off (the default). Quick Resolve
+(`inc/quick_resolve.php`) records small fixes that are already done, with estimated minutes.
 
-6. **History** (`history.php`)
-   - Closed interventions for analysis and repeat detection.
+## A work order
 
-**Important**: "Evil Maid" protection — closeout and takeover are hard-locked to the authenticated user.
+1. **Made** by a person, or from a PM schedule by `scripts/pm_run.php` once a day (`inc/pm_engine.php`): when the date has
+   come, or when the machine has run enough cycles. A yearly plan can make them ahead (`inc/pm_plan.php`).
+2. **Done** in `_maint/wo_takeover.php`: task by task, with photos; the time of each task is measured (`inc/wo_times.php`).
+3. **Finished**: the schedule moves to its next date. A higher maintenance level can replace a lower one that is due around
+   the same day (`inc/pm_levels.php`, `inc/pm_overlap.php`).
 
-## 2. Work Order / PM Flow
-- Preventive Maintenance generated in `app_settings.php` or `admin_panel.php` or via seed.
-- Appear in `work_orders` with `scheduled_date`.
-- `pm_calendar.php` shows calendar view.
-- Technician takes over via `wo_takeover.php`.
-- Status transitions: Scheduled → In Progress → Completed.
-- Can consume inventory via ledger.
+`work_orders.status`: `Scheduled`, `In Progress`, `Completed`, `Cancelled`, `Missed`.
 
-## 3. Asset Management (Equipment)
-- Equipment created/edited in `_eam/`.
-- Linked to `production_lines` (via `setup_vault_lines.php` in _prod).
-- Lines belong to Workshops.
-- Used heavily in ticket registration and work orders.
-- **Physical labels**: `setup_vault_equipment.php` has per-row + batch (select-all) label printing via `_eam/equipment_labels.php`; shared builders in `_eam/label_lib.php`. Payload is compact offline data `WCC|<id>|<uuid>|<name≤40>|SN:<serial>` (intranet, no URLs). Symbology QR/DataMatrix selectable (edit-modal "Label Generator"); rendering is fully local (vendored `js/bwip-js-min.js` for browser, native `^BQ`/`^BX` for Zebra). Print methods: sheet-grid on any printer (configurable page/label/margins/gaps), one-label-per-page, or direct ZPL to a Zebra over TCP 9100. Settings in `app_settings` category `EquipmentLabels`, edited via the vault page's "Label & Printer Setup" modal (gated `manage_equipment`).
+Cycles come from production: a closed WorkBlock adds its quantity to the machines in that line's slots
+(`inc/pm_cycles.php`, `inc/line_slots.php`).
 
-## 3b. Tooling Management (parallel to equipment)
-- **Ledger** `_eam/toolings.php` — requires `view_toolings`; accordion BOM + documents.
-- **Vault** `_eam/setup_vault_toolings.php` — requires `manage_toolings`; master data CRUD.
-- **Web JSON:** `api/get_tooling_bom.php`, `api/get_tooling_docs.php`, `api/upload_document.php` (`entity=tooling`).
-- **REST v1:** full `/api/v1/toolings` (+ `/bom`, `/documents`) for integrations — soft-delete on DELETE.
-- **Companion hive (leave alone):** `api/companion/toolings.php` list/search; `scan_lookup.php` can return `kind=tooling`.
-- Flush access: uncheck `view_toolings` / `manage_toolings` on user or role presets — does not touch equipment.
+## Stock and purchasing
 
-## 4. Inventory & Reorder
-- Parts master in `_logi/inventory.php`.
-- **Event-driven auto-reorder**: when consumption (wo_takeover / api/submit_takeover) drops an `auto_reorder=1` Active part to/below `minimum_threshold`, `inc/reorder.php` `wcc_check_and_reorder()` places a `PR-AUTO-…` reorder through the SAME procurement routing as a manual PR (`inc/procurement.php` `wcc_procurement_route()`), dedupes against open orders, and notifies. No vendor → notify-only. Batch fallback + manual "Run reorder check" button (inventory.php) via `cron_requisition.php`.
-- Consumption is logged in `inventory_ledger` — trailable in the parts-consumption history (`inventory_audit.php`) — for BOTH paths: work-order takeover (`wo_consume`, ref work_orders) and ticket takeover (`ticket_consume`, ref active_tickets). Both consume only the actual on-hand amount (stock floored at 0) and the ledger records the real quantity. Closeout does not touch stock.
-- Receipts via Purchase Orders.
+- Every change of a stock level writes a row in `inventory_ledger`. Never change the quantity alone.
+- A part that falls to its minimum can order itself (`inc/reorder.php`).
+- A request becomes an order by its status; whether it needs a person is decided in `inc/procurement.php`, with the limit
+  per currency or in the plant's currency (`inc/currency.php`). The exchange rate is fixed when it is approved.
+- `purchase_orders.status`: `Draft`, `Pending Approval`, `Issued`, `Shipped`, `In Transit`, `Partially Received`,
+  `Fully Received`, `Closed`, `Cancelled`.
+- Checks: a walk-round for machines and a blind count for parts (`inc/inventory_checks.php`).
 
-## 4b. Notifications (per-user, backend/static)
-- Table `notifications` (migration 0015); helper `inc/notifications.php` (`wcc_notify`, `wcc_notify_perm`, `wcc_unread_count`, `wcc_recent_notifications`) mirrors `inc/audit.php`.
-- Nav bell (nav.php sidebar footer) shows a red pulse + count when unread; opens the `wccNotifModal` overlay (server-rendered list, Mark all read / Delete all). Actions via `api/notifications.php` (JSON, session + CSRF, user-scoped). Counts refresh on page load (no live polling).
-- Triggers wired: new ticket (→takeover_tickets), event closed (→view_statistics), PR needs approval (→approve_purchase_orders), PO awaiting fulfilment (→fulfill_purchase_orders), low-stock/auto-reorder (→manage_inventory + approvers), WO assigned (→assignee).
+## Production (PPR)
 
-## 5. Procurement Flow
-1. Create Purchase Request (`purchase_requests.php`).
-2. Approval routing (configured via the ⚙ Workflow modal in `_logi/purchase_orders.php` — gated by `approve_purchase_orders`, NOT manage_settings; keys in `app_settings`):
-   - `procurement_workflow_enabled` = 0 → every PR auto-approves on submit (status `Issued`, approval_level `Auto-Approved`).
-   - `= 1` with `po_auto_approve_limit` > 0 → PRs with total ≤ limit auto-approve; larger ones go `Pending Approval`.
-   - Otherwise → `Pending Approval` until a holder of `approve_purchase_orders` signs off (cost approval).
-3. After approval the **Storekeeper** takes over: `fulfill_purchase_orders` gates Ship / In Transit / Receive / Close in `purchase_orders.php` + `_trck/tracking_stepper.php`. Role level 6 "Storekeeper" holds fulfill but not approve; Admin holds both. Transitions are permission-checked server-side, not just hidden in the UI.
-4. Multiple status steps tracked in `po_status_logs` (auto-approvals log a note explaining why).
-5. Upon receipt: update inventory + ledger; budget consumed on Fully Received.
-6. Full audit trail.
+A shift plan says what a line should make (`inc/ppr_schedule.php`). A WorkBlock records what it made, hour by hour, with
+downtime and scrap reasons (`inc/ppr_logs.php`); one line has one open WorkBlock per shift. Closing it feeds the shift
+report (`inc/ppr_reports.php`) and the machines' cycle counters.
 
-## 5b. Demo Seeding (`demo/demo_seed.php`)
-- **CLI only** (`php demo/demo_seed.php`) — it is destructive, so it must never be an HTTP endpoint. Returns 403 over the web.
-- Flushes transactional + master tables, **preserves** `role_definitions`, `app_settings`, `schema_migrations`, then rebuilds a mid-size plant: 2 workshops / 6 lines / 24 assets, 35 parts, 8 vendors, 5 departments, 11 users (one per role), ~126 tickets over 9 months, 52 work orders, 11 PM schedules + 5 checklists, 33 POs parked at **all 9 stepper stages**, ledger rows for all three movement types, unread notifications, 40 audit entries.
-- **Every date is relative to `NOW()`**, so the demo never looks stale — re-run before any pitch (or nightly) and "yesterday" is genuinely yesterday. `mt_srand` is seeded fixed by default so runs are reproducible; `--seed=N` draws a different variant of the same shape.
-- Deliberate imperfections make it credible: 2 overdue PM schedules, 3 missed work orders, 7 parts at/below reorder point (1 stocked out), expired warranties.
-- Demo logins: `a.rivera` (Admin), `p.nair` (Supervisor), `j.okafor` (Technician), `r.silva` (Operator), `h.bakker` (Storekeeper), `c.whitfield` (Viewer) — password `Demo2026!`.
+## Process checklists (PPCL)
 
-## 6. User & Permission Flow
-- Login → `auth.php`
-- Login hardening: session ID regenerated on success (fixation defence), failed attempts throttled per IP via `inc/ratelimit.php`, identical error text for unknown-user vs wrong-password (no username enumeration), PDO messages logged not echoed.
-- RBAC loaded from `role_definitions` + user `permissions_json`.
-- `can('permission_name')` and `require_perm()` used everywhere.
-- Admin can override per user in `users.php`.
-- API uses same RBAC via `require_api_perm()`.
+The browser sends readings only. The server decides which parameters apply, pass or fail, and the result
+(`inc/ppcl_execute.php`). A value outside its limits needs an engineer's approval, there and then
+(`inc/ppcl_override.php`) or from a queue (`inc/ppcl_override_queue.php`). A registered record is never edited; it can
+only be voided, with a reason (`inc/ppcl_records.php`).
 
-## 7. Analytics & KPIs
-- Raw data from tickets + actions + ledger + work_orders.
-- `statistics.php` and `setup_vault_analytics.php` compute:
-  - MTTR, MTTD, MTBF
-  - Downtime
-  - Parts consumption
-  - Technician utilization
-- Some cached in `analytics_logs`.
+## People & Competence (PCM)
 
-## State Machines (Simplified)
-**Tickets**: OPEN → PENDING → (IN_PROGRESS via action) → CLOSED (via closeout)
+- A person's role and exceptions change only through `inc/user_access.php`. The last person who can manage users cannot
+  lose that right.
+- Skills have levels, and someone validates them (`inc/pcm_skills.php`). Certificates expire (`inc/pcm_credentials.php`).
+  Training documents have versions and are signed with a password (`inc/pcm_documents.php`).
+- The qualification check warns and records; it never stops work (`inc/pcm_gate.php`).
 
-**Work Orders**: Scheduled → In Progress → Completed
+## Every flow uses these
 
-**Purchase Orders**: Draft → Pending Approval → Issued → Shipped → In Transit → Partially/Fully Received → Closed (or Cancelled). Pending→Issued needs `approve_purchase_orders` (or auto-approve per settings); Issued onward needs `fulfill_purchase_orders`.
-
-These flows are the heart of the system. Any new feature should align with or explicitly extend these.
+| Need | File |
+|---|---|
+| signed in, still active, passcode answered | `inc/session_gate.php`, `inc/signin.php` |
+| who may do it | `rbac.php`, `inc/pcm_permissions.php` |
+| tell people | `inc/notify_events.php`, `inc/notifications.php` |
+| write it down | `inc/audit.php` |
+| figures such as MTTR and MTBF | `inc/kpi.php`, the only place that calculates them |
+| an entry the phone sent late, taken once | `inc/client_actions.php` |

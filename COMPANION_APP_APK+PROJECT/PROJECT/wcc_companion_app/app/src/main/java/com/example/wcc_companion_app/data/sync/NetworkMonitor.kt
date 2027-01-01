@@ -230,16 +230,13 @@ class NetworkMonitor @Inject constructor(
         val raw = authRepository.getServerUrl()?.trim().orEmpty()
         if (raw.isBlank()) return false
 
-        val normalized = if (raw.startsWith("http://") || raw.startsWith("https://")) {
-            raw
-        } else {
-            "http://$raw"
-        }
+        // CA-06: the app only speaks https, so the probe checks the https port
+        val normalized = com.example.wcc_companion_app.data.remote.ServerAddress.upgradeSaved(raw) ?: return false
         val url = normalized.toHttpUrlOrNull() ?: return false
         val host = url.host
         if (host.isBlank() || host == "localhost" || host == "127.0.0.1") {
             // Placeholder Retrofit base — not a real plant yet.
-            if (authRepository.getCredentials() == null) return false
+            if (!authRepository.canAuthenticate()) return false
         }
         val port = when {
             url.port > 0 -> url.port

@@ -1,0 +1,21 @@
+# PPR shift reports: generated .html files, served by URL on purpose (David, 2026-09-16).
+# Nothing else here is served and nothing executes - PHP ran in this directory until
+# 2026-09-16. backups/ has its own deny.
+Options -ExecCGI -Indexes
+Require all denied
+<FilesMatch "\.html$">
+    Require all granted
+</FilesMatch>
+<IfModule mod_php.c>
+    php_flag engine off
+</IfModule>
+<IfModule mod_php7.c>
+    php_flag engine off
+</IfModule>
+
+# A shift report is a DOCUMENT (release check B3): styles are inline - it is one self-contained file
+# that has to survive "Save as" - and script comes only from this server (/js/ppr-report.js). This
+# replaces the application's policy for this directory; a static file cannot carry a nonce.
+<IfModule mod_headers.c>
+    Header always set Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+</IfModule>

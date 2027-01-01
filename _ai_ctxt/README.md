@@ -1,41 +1,22 @@
-# `_ai_ctxt` — AI Agent Context Layer
+# The briefing for AI agents
 
-This folder exists so any **AI AGENT** reaches the **same** understanding of WCC CMMS: product intent, release state, architecture, and rules.
+This folder and `AGENTS.md` in the folder above tell an AI agent (or a new developer) what WCC is, how it is built and
+how to change it safely. It ships with WCC. The web server never serves it.
 
-## Bootstrap (every session)
+| File | What it holds |
+|---|---|
+| `AGENT_INSTRUCTIONS.md` | how to work on a site's copy: before, during, checking, handing over |
+| `OVERVIEW.md` | what WCC does, its modules, roles, words, and where the code is |
+| `CONVENTIONS.md` | the skeleton of a page, an endpoint and a migration, and how to change WCC so that a later merge stays easy |
+| `DATA_MODEL.md` | what the main tables mean, and every table with its links (that list is generated) |
+| `KEY_FLOWS.md` | the main workflows and the files that hold their rules |
+| `REST_API.md` | how a program outside WCC talks to it |
+| `RULES_INDEX.md` | generated: every file in `inc/` and the rule it holds |
+| `context.json` | generated: version, counts, permissions, roles and REST resources, for a program |
+| `generate-context.php` | writes the three generated parts from the code. `--check` only says whether they are current |
+| `print-init-summary.php` | prints a short start text for a new session |
 
-1. Load project root **`ai_agent.ini`**.  
-2. Read **`AGENT_INSTRUCTIONS.md`** then **`PRODUCT_STATUS.md`**.  
-3. Optional: `php _ai_ctxt/print-init-summary.php`  
-4. Continue with OVERVIEW → ARCHITECTURE → DATA_MODEL → KEY_FLOWS → CONVENTIONS → REST_API.  
-5. Machine index: **`context.json`** / **`manifest.json`**.  
-6. Live counts: `GET /api/v1/ai-context?live=1` or `php generate-context.php --live`.
+Do not edit a generated part by hand. After a change to `schema.sql`, `inc/`, the permissions, the languages or the REST
+router, run `php _ai_ctxt/generate-context.php`.
 
-## Files
-
-| File | Purpose |
-|------|---------|
-| `AGENT_INSTRUCTIONS.md` | Mandatory agent rules |
-| `PRODUCT_STATUS.md` | **PM/PO status** — OB1.0.0, offline beta, gates, debt |
-| `OVERVIEW.md` | What WCC is and who uses it |
-| `ARCHITECTURE.md` | Folders, shared infra, hardening |
-| `DATA_MODEL.md` | Tables and business rules |
-| `KEY_FLOWS.md` | Ticket, PO, inventory, notifications |
-| `CONVENTIONS.md` | PHP/UI standards |
-| `REST_API.md` | REST v1 (incl. toolings) |
-| `context.json` | Machine-readable snapshot |
-| `manifest.json` | File index |
-| `generate-context.php` | Refresh DATA_MODEL table list from schema (+ live) |
-| `print-init-summary.php` | CLI briefing |
-
-## Product facts agents must internalize
-
-- Release **OB1.0.0** open beta  
-- **Offline**, one install per site — **no hardlocks**  
-- **24** RBAC permissions including **toolings**  
-- **REST** `/api/v1/toolings` full; **companion** `/api/companion/*` separate  
-- i18n: **34** locales; English authoritative  
-
-## Maintenance rule
-
-If you change product strategy, architecture, REST resources, or release version, **update this folder in the same PR/session** — especially `PRODUCT_STATUS.md`, `context.json`, and root `ai_agent.ini`.
+A deeper guide to the code is in `docs/dev/`.

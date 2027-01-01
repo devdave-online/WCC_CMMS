@@ -1,0 +1,74 @@
+/* Production Performance - Live board, Reports, Archive and the WorkBlock detail (rebuild of 2026-10-13).
+   Built on the CMMS tokens (css/global.css) and the People & Competence components (css/pcm.css); only what
+   those do not have lives here. Logical properties throughout, so an RTL page mirrors. */
+
+/* ------------------------------------------------------------------ KPI strip */
+.ppr-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: var(--space-4); margin: 0 0 var(--space-6); padding: 0; }
+.ppr-kpi {
+    background: var(--panel-bg); border: 1px solid var(--panel-border); border-top: 1px solid var(--panel-border-top);
+    border-radius: var(--radius-xl); box-shadow: var(--shadow-2); padding: var(--space-4) var(--space-5); min-width: 0;
+}
+.ppr-kpi dt { color: var(--text-muted); font-size: 0.82em; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
+.ppr-kpi dd { margin: 6px 0 0; }
+.ppr-kpi .ppr-kpi-v { display: block; font-size: 1.7em; font-weight: 700; color: var(--text-primary); font-variant-numeric: tabular-nums; unicode-bidi: plaintext; line-height: 1.15; }
+.ppr-kpi .ppr-kpi-s { display: block; margin-top: 4px; color: var(--text-muted); font-size: 0.85em; unicode-bidi: plaintext; }
+.ppr-kpi.is-warn .ppr-kpi-v { color: var(--warning); }
+.ppr-kpi.is-err .ppr-kpi-v { color: var(--danger); }
+.ppr-kpi.is-ok .ppr-kpi-v { color: var(--success); }
+
+/* ------------------------------------------------------------------ toolbars, hints */
+.ppr-toolbar input[type="date"] { padding: 7px 10px; border-radius: 8px; background: var(--input-bg); border: 1px solid var(--input-border); color: var(--text-primary); font: inherit; }
+.ppr-toolbar label.check { display: inline-flex; align-items: center; gap: 6px; color: var(--text-secondary); font-size: 0.92em; }
+.ppr-hint { color: var(--text-muted); font-size: 0.88em; margin: 0 0 var(--space-4); }
+.ppr-refresh { display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.ppr-refresh label { display: inline-flex; align-items: center; gap: 6px; color: var(--text-secondary); font-size: 0.9em; }
+.ppr-muted { color: var(--text-muted); }
+.ppr-sub { display: block; color: var(--text-muted); font-size: 0.85em; }
+.ppr-num { font-variant-numeric: tabular-nums; white-space: nowrap; unicode-bidi: plaintext; }
+.ppr-table td.ppr-num, .ppr-table th.ppr-num { text-align: end; }
+
+/* pace against the product's Min-Max UPH: a chip with a word, never colour alone */
+.ppr-band { display: inline-block; padding: 1px 9px; border-radius: 10px; font-size: 0.78em; font-weight: 600; white-space: nowrap;
+            border: 1px solid var(--panel-border); color: var(--text-secondary); background: var(--panel-bg); }
+.ppr-band.is-behind { color: var(--danger); border-color: var(--danger); }
+.ppr-band.is-on { color: var(--success); border-color: var(--success); }
+.ppr-band.is-above { color: var(--info); border-color: var(--info); }
+
+/* ------------------------------------------------------------------ live board */
+.ppr-board-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.ppr-products { margin: 0; padding: 0; list-style: none; }
+.ppr-products li + li { margin-top: 2px; }
+
+/* ------------------------------------------------------------------ plan against actual */
+.ppr-plan-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: var(--space-5); }
+.ppr-plan-tile h3 { margin: 0 0 6px; font-size: 1em; color: var(--text-primary); }
+.ppr-plan-tile .ppr-kpi-v { font-size: 1.6em; font-weight: 700; color: var(--text-accent); font-variant-numeric: tabular-nums; }
+.ppr-meter { display: block; width: 100%; height: 10px; margin: 8px 0 6px; }
+
+/* ------------------------------------------------------------------ analytics */
+.ppr-an { margin-top: var(--space-5); }
+.ppr-an h3 { margin: 0 0 var(--space-3); font-size: 1em; color: var(--text-primary); }
+.ppr-chart { position: relative; height: 260px; margin-bottom: var(--space-4); }
+.ppr-chart.is-short { height: 220px; }
+.ppr-an details summary { cursor: pointer; color: var(--text-secondary); font-size: 0.9em; margin-bottom: var(--space-3); }
+.ppr-delta-up { color: var(--success); }
+.ppr-delta-down { color: var(--danger); }
+
+/* ------------------------------------------------------------------ report builder */
+.ppr-wb-actions { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: center; margin-top: var(--space-4); }
+.ppr-wb-actions .grow { flex: 1 1 auto; }
+.ppr-table input[type="checkbox"] { width: 18px; height: 18px; }
+.ppr-result a { font-weight: 600; }
+
+/* ------------------------------------------------------------------ WorkBlock detail */
+.ppr-segs { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 3px; }
+.ppr-segs li { font-size: 0.92em; }
+.ppr-seg-co { color: var(--warning); }
+.ppr-seg-dt { color: var(--danger); }
+
+@media (max-width: 768px) {
+    .ppr-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); }
+    .ppr-kpi { padding: var(--space-3) var(--space-4); }
+    .ppr-kpi .ppr-kpi-v { font-size: 1.35em; }
+    .ppr-chart { height: 220px; }
+}

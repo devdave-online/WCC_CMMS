@@ -1,0 +1,26 @@
+/* The yearly plan on paper (OP-105). Black on white; a state is its sign first, its light tint second. */
+* { box-sizing: border-box; }
+body { margin: 0; padding: 8px; background: #fff; color: #000; font: 9px/1.25 Arial, Helvetica, sans-serif; }
+body.is-a4 { font-size: 7.5px; }
+section { break-after: page; }
+section:last-of-type { break-after: auto; }
+table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+thead { display: table-header-group; }
+tr { break-inside: avoid; }
+th, td { border: 1px solid #999; padding: 1px 2px; text-align: start; vertical-align: top; font-weight: normal; overflow-wrap: anywhere; }
+thead th { background: #eee; font-weight: bold; text-align: center; }
+thead .cap { background: #fff; border: 0; text-align: start; font-size: 1.5em; padding: 0 0 4px; }
+thead .cap small { font-size: 0.62em; font-weight: normal; }
+.k { white-space: nowrap; margin-inline-start: 8px; }
+.m { width: 12%; font-weight: bold; }
+.p { break-after: avoid; }
+.p th { background: #f5f5f5; font-weight: bold; }
+.s td, .s th { background: #eee; font-weight: bold; }
+.j { display: inline-block; white-space: nowrap; padding: 0 2px; margin: 0 1px 1px 0; border: 1px solid #bbb; border-radius: 2px; }
+.j.is-done { background: #e3f4e6; }
+.j.is-ordered { background: #e2ecfa; }
+.j.is-late, .j.is-missed { background: #fde3e0; font-weight: bold; border-color: #000; }
+.j.is-covered, .j.is-skipped { border-style: dashed; color: #444; }
+.noprint { margin: 0 0 8px; }
+.noprint button { font: 14px Arial, sans-serif; padding: 6px 14px; cursor: pointer; }
+@media print { .noprint { display: none; } body { padding: 0; } * { print-color-adjust: exact; -webkit-print-color-adjust: exact; } }

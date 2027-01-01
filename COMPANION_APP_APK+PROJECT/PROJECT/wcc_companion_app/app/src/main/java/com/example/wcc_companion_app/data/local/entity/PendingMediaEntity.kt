@@ -30,4 +30,6 @@ data class PendingMediaEntity(
     /** PENDING | IN_FLIGHT | FAILED | UPLOADED */
     val status: String = "PENDING",
     val remoteUrl: String? = null,
+    /** v5 (CA-04): who took it - uploaded only under this account, kept across sign-out. */
+    val owner: String? = null,
 )

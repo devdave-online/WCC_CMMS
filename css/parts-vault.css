@@ -1,0 +1,81 @@
+/* The Spare parts page (_logi/setup_vault_parts.php, DR-01 B4): its list, filters and edit form. Tokens from
+   css/global.css (both themes); classes only, so the strict CSP needs nothing inline. */
+
+.parts-vault .page-header { flex-wrap: wrap; gap: 12px; }
+.pv-head-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.pv-head-actions .nav-btn, .pv-head-actions .pill-btn { white-space: nowrap; text-decoration: none; }
+.pv-search {
+    padding: 8px 14px; border-radius: 20px; min-width: 240px; box-sizing: border-box;
+    border: 1px solid var(--text-accent); background: var(--input-bg); color: var(--text-primary); font: inherit;
+}
+.pv-lead { margin: 0 0 14px; color: var(--text-secondary); max-width: 75ch; }
+
+.pv-filters { display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap; margin: 0 0 14px; }
+.pv-filters label { display: flex; flex-direction: column; gap: 4px; font-size: 0.85em; color: var(--text-secondary); }
+.pv-filters select {
+    padding: 6px 10px; border-radius: 6px; background: var(--input-bg); color: var(--text-primary);
+    border: 1px solid var(--input-border, var(--panel-border)); font: inherit; min-width: 180px;
+}
+
+.pv-flash { margin: 0 0 14px; padding: 10px 14px; border-radius: 8px; border: 1px solid var(--success-border); background: var(--success-bg); color: var(--text-primary); }
+.pv-flash.is-warn { border-color: var(--warning-border); background: var(--warning-bg); }
+
+.pv-table td { vertical-align: middle; }
+.pv-check { width: 34px; }
+.pv-code { font-family: monospace; color: var(--text-secondary); white-space: nowrap; }
+.pv-name { font-weight: 600; color: var(--text-accent); }
+.pv-desc { color: var(--text-secondary); max-width: 38ch; }
+.pv-num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pv-row-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.pv-row-actions form { margin: 0; }
+.pv-row-actions .pill-btn { text-decoration: none; }
+.pv-empty { padding: 18px; text-align: center; color: var(--text-secondary); }
+
+.pv-life { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 0.82em; font-weight: 600; white-space: nowrap; border: 1px solid; }
+.pv-life-active { color: var(--success); background: var(--success-bg); border-color: var(--success-border); }
+.pv-life-phasing { color: var(--warning); background: var(--warning-bg); border-color: var(--warning-border); }
+.pv-life-obsolete { color: var(--text-secondary); background: transparent; border-color: var(--panel-border); }
+
+/* the edit form */
+.pv-fixed { margin: 0 0 18px; padding: 14px 16px; border: 1px solid var(--panel-border); border-radius: 10px; }
+.pv-fixed h2 { margin: 0 0 10px; font-size: 1.05em; color: var(--text-accent); }
+.pv-fixed dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px 18px; margin: 0; }
+.pv-fixed dt { font-size: 0.8em; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.04em; }
+.pv-fixed dd { margin: 2px 0 0; color: var(--text-primary); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.pv-fixed p { margin: 10px 0 0; font-size: 0.88em; color: var(--text-secondary); }
+
+.pv-errors { margin: 0 0 16px; padding: 10px 14px; border-radius: 8px; border: 1px solid var(--danger-border); background: var(--danger-bg); color: var(--text-primary); }
+.pv-errors ul { margin: 6px 0 0; padding-left: 20px; }
+
+.pv-form { display: grid; gap: 16px; }
+.pv-form fieldset { margin: 0; padding: 14px 16px 16px; border: 1px solid var(--panel-border); border-radius: 10px; min-width: 0; }
+.pv-form legend { padding: 0 6px; font-weight: 600; color: var(--text-accent); }
+.pv-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px 16px; }
+.pv-field { display: flex; flex-direction: column; gap: 4px; font-size: 0.88em; color: var(--text-secondary); min-width: 0; }
+.pv-field.is-wide { grid-column: 1 / -1; }
+.pv-field input, .pv-field select, .pv-field textarea {
+    padding: 8px 10px; border-radius: 6px; background: var(--input-bg); color: var(--text-primary);
+    border: 1px solid var(--input-border, var(--panel-border)); font: inherit; width: 100%; box-sizing: border-box;
+}
+.pv-field textarea { resize: vertical; min-height: 70px; }
+.pv-field input[aria-invalid="true"], .pv-field select[aria-invalid="true"], .pv-field textarea[aria-invalid="true"] { border-color: var(--danger); }
+.pv-field-error { color: var(--danger); font-size: 0.95em; }
+.pv-check-field { flex-direction: row; align-items: center; gap: 8px; color: var(--text-primary); }
+.pv-check-field input { width: auto; }
+/* margin: room for the page's back-to-top button (50px, fixed 30px from the bottom), which covered Save at full scroll */
+.pv-form-actions { display: flex; gap: 10px; justify-content: flex-end; flex-wrap: wrap; margin-bottom: 64px; }
+.pv-form-actions .pill-btn { text-decoration: none; }
+
+.pv-field input:focus-visible, .pv-field select:focus-visible, .pv-field textarea:focus-visible,
+.pv-filters select:focus-visible, .pv-search:focus-visible { outline: 2px solid var(--text-accent); outline-offset: 1px; }
+
+@media (max-width: 600px) {
+    .pv-search { min-width: 0; width: 100%; }
+    .pv-head-actions { width: 100%; }
+}
+/* DR-01: what changing the name, price or minimum does, said once above those fields */
+.pv-note { margin: 0 0 10px; font-size: 0.88em; color: var(--text-secondary); }
+/* DR-01: "Register a part" stays folded until it is wanted, and opens on its own after a refused registration */
+.pv-register { margin: 0 0 16px; border: 1px solid var(--panel-border); border-radius: var(--radius-sm); padding: 10px 14px; background: var(--surface-1); }
+.pv-register > summary { cursor: pointer; font-weight: 700; color: var(--text-accent); }
+.pv-register[open] > summary { margin-bottom: 10px; }

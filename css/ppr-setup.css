@@ -1,0 +1,34 @@
+/* Production Performance - setup pages (_ppr/catalog.php, _ppr/shifts.php, _ppr/reasons.php). Only what css/pcm.css and
+   the shared .wcc-tabs do not already give; colours from the theme tokens, logical properties for RTL. */
+
+/* page tabs are links here (each tab is its own URL) */
+.ppr-setup-tabs a.wcc-tab { display: inline-flex; align-items: center; gap: 6px; text-decoration: none; }
+.ppr-setup-readonly { margin-block: 0 var(--space-4); }
+
+/* the sync panel and its preview */
+.ppr-sync > p { margin-block: 0 var(--space-3); }
+.ppr-sync-preview { margin-block-start: var(--space-3); padding: var(--space-4); border: 1px solid var(--panel-border); border-radius: var(--radius-md); }
+.ppr-sync-preview h3 { margin: 0 0 var(--space-3); font-size: 1em; color: var(--text-primary); }
+.ppr-sync-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 var(--space-3); }
+.ppr-sync-list { margin-block: 0 var(--space-2); }
+.ppr-sync-list summary { cursor: pointer; color: var(--text-secondary); font-weight: 600; }
+.ppr-sync-list ul { margin: var(--space-2) 0 0; padding-inline-start: 1.4em; max-height: 16em; overflow-y: auto; columns: 2 16em; }
+.ppr-sync-list li { break-inside: avoid; overflow-wrap: anywhere; }
+
+/* a product's internal part number leads its cell */
+.ppr-pn { color: var(--text-accent); unicode-bidi: plaintext; }
+
+/* shifts: one panel per shift, breaks listed inside */
+.ppr-shift-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--space-3); }
+.ppr-shift-head h2 { margin: 0; }
+.ppr-shift-time { font-variant-numeric: tabular-nums; unicode-bidi: plaintext; color: var(--text-secondary); }
+.ppr-shift-meta { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.ppr-shift-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.ppr-row-form { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: flex-end; margin-block-start: var(--space-4); }
+.ppr-row-form label { display: flex; flex-direction: column; gap: 4px; font-size: 0.88em; color: var(--text-secondary); }
+.ppr-row-form input { padding: 7px 10px; border-radius: 6px; background: var(--input-bg); border: 1px solid var(--input-border); color: var(--text-primary); }
+.ppr-row-form input[type="text"] { min-inline-size: 12em; }
+.ppr-row-form h3 { flex: 1 1 100%; margin: 0; font-size: 0.95em; color: var(--text-primary); }
+
+/* reason codes */
+.ppr-code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-weight: 600; color: var(--text-accent); }

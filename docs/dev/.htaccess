@@ -1,0 +1,3 @@
+# The developer guide is read on disk, beside the code it describes - it is not part of the web application.
+Require all denied
+Options -ExecCGI -Indexes

@@ -20,7 +20,22 @@
  *   DELETE /toolings/{id}/documents/{doc_id}
  *
  * Perms: view_toolings (read), manage_toolings (write).
+ *
+ * OP-59 (2026-10-15): category is free text like the vault form's - trimmed, empty = null, at most 80 characters
+ * (400 beyond: this database has no STRICT mode and would cut it silently). PUT leaves it alone unless sent.
  */
+
+require_once __DIR__ . '/../../../inc/vault_saves.php';
+
+/** The category to store from a JSON body, or a 400. */
+function tooling_api_category(array $input): ?string
+{
+    $c = wcc_tooling_category_input($input, null, false);
+    if (!$c['ok']) {
+        api_error('category must be text of at most ' . WCC_TOOLING_CATEGORY_MAX . ' characters', 422);
+    }
+    return $c['value'];
+}
 
 function handle_toolings($method, $id, $input, $subResource = null, $subId = null)
 {
@@ -134,28 +149,29 @@ function handle_toolings($method, $id, $input, $subResource = null, $subId = nul
             require_api_perm('manage_toolings');
             $name = trim((string)($input['tooling_name'] ?? ''));
             if ($name === '') {
-                api_error('tooling_name is required');
+                api_error('tooling_name is required', 422);
             }
             $codeIn = trim((string)($input['tooling_code'] ?? ''));
+            require_once __DIR__ . '/../../../inc/tooling_rules.php';
             if ($codeIn === '') {
-                $codeIn = 'TL-' . strtoupper(bin2hex(random_bytes(4)));
+                /* DR-07 A15: the vault's code rules (uuid_rules, Tooling), not a random code */
+                $codeIn = wcc_next_tooling_code($pdo, (string)(tooling_api_category($input) ?? ''));
             }
-            // Unique code check
-            $chk = $pdo->prepare("SELECT tooling_id FROM toolings WHERE tooling_code = ? LIMIT 1");
-            $chk->execute([$codeIn]);
-            if ($chk->fetch()) {
-                api_error('tooling_code already exists', 409);
+            /* A15: a taken code - retired toolings' too - is refused naming the tooling that has it, as the vault does */
+            $owner = wcc_tooling_code_owner($pdo, $codeIn);
+            if ($owner !== null) {
+                api_error(wcc_tooling_code_taken_message($codeIn, $owner), 409);
             }
 
             $status = $input['status'] ?? 'Available';
             $allowedStatus = ['Available', 'In Use', 'Maintenance', 'Calibration Due', 'Retired'];
             if (!in_array($status, $allowedStatus, true)) {
-                api_error('Invalid status');
+                api_error('Invalid status', 422);
             }
             $cond = $input['condition_rating'] ?? 'Good';
             $allowedCond = ['New', 'Good', 'Fair', 'Poor'];
             if (!in_array($cond, $allowedCond, true)) {
-                api_error('Invalid condition_rating');
+                api_error('Invalid condition_rating', 422);
             }
 
             $stmt = $pdo->prepare(
@@ -169,7 +185,7 @@ function handle_toolings($method, $id, $input, $subResource = null, $subId = nul
             $stmt->execute([
                 $codeIn,
                 $name,
-                $input['category'] ?? null,
+                tooling_api_category($input),
                 $input['tooling_type'] ?? null,
                 $input['barcode'] ?? null,
                 $input['asset_tag'] ?? null,
@@ -190,8 +206,13 @@ function handle_toolings($method, $id, $input, $subResource = null, $subId = nul
                 $input['notes'] ?? null,
                 isset($input['is_active']) ? (int)$input['is_active'] : 1,
             ]);
+            $newTooling = (int)$pdo->lastInsertId();
+            /* DR-07 A15: audited, as the vault's create is */
+            require_once __DIR__ . '/../../../inc/audit.php';
+            wcc_audit_log('tooling.create', 'toolings', (string)$newTooling, null,
+                ['tooling_code' => $codeIn, 'tooling_name' => $name, 'category' => tooling_api_category($input), 'status' => $status], 'REST v1');
             api_response(true, [
-                'tooling_id' => (int)$pdo->lastInsertId(),
+                'tooling_id' => $newTooling,
                 'tooling_code' => $codeIn,
             ], 'Tooling created', 201);
             break;
@@ -203,10 +224,11 @@ function handle_toolings($method, $id, $input, $subResource = null, $subId = nul
                 api_error('Tooling ID required');
             }
             $exists = $pdo->prepare(
-                "SELECT tooling_id FROM toolings WHERE tooling_id = ? AND deleted_at IS NULL"
+                "SELECT * FROM toolings WHERE tooling_id = ? AND deleted_at IS NULL"
             );
             $exists->execute([(int)$id]);
-            if (!$exists->fetch()) {
+            $storedTooling = $exists->fetch(PDO::FETCH_ASSOC);
+            if (!$storedTooling) {
                 api_error('Tooling not found', 404);
             }
 
@@ -223,28 +245,29 @@ function handle_toolings($method, $id, $input, $subResource = null, $subId = nul
                     if ($f === 'status') {
                         $allowedStatus = ['Available', 'In Use', 'Maintenance', 'Calibration Due', 'Retired'];
                         if (!in_array($input[$f], $allowedStatus, true)) {
-                            api_error('Invalid status');
+                            api_error('Invalid status', 422);
                         }
                     }
                     if ($f === 'condition_rating') {
                         $allowedCond = ['New', 'Good', 'Fair', 'Poor'];
                         if (!in_array($input[$f], $allowedCond, true)) {
-                            api_error('Invalid condition_rating');
+                            api_error('Invalid condition_rating', 422);
                         }
                     }
                     if ($f === 'tooling_code') {
                         $code = trim((string)$input[$f]);
                         if ($code === '') {
-                            api_error('tooling_code cannot be empty');
+                            api_error('tooling_code cannot be empty', 422);
                         }
-                        $dup = $pdo->prepare(
-                            "SELECT tooling_id FROM toolings WHERE tooling_code = ? AND tooling_id <> ? LIMIT 1"
-                        );
-                        $dup->execute([$code, (int)$id]);
-                        if ($dup->fetch()) {
-                            api_error('tooling_code already exists', 409);
+                        require_once __DIR__ . '/../../../inc/tooling_rules.php';
+                        $owner = wcc_tooling_code_owner($pdo, $code, (int)$id);   /* A15: named, as the vault does */
+                        if ($owner !== null) {
+                            api_error(wcc_tooling_code_taken_message($code, $owner), 409);
                         }
                         $input[$f] = $code;
+                    }
+                    if ($f === 'category') {
+                        $input[$f] = tooling_api_category($input);
                     }
                     $fields[] = "$f = ?";
                     $params[] = $input[$f];
@@ -257,6 +280,18 @@ function handle_toolings($method, $id, $input, $subResource = null, $subId = nul
             $pdo->prepare(
                 "UPDATE toolings SET " . implode(', ', $fields) . " WHERE tooling_id = ?"
             )->execute($params);
+            /* DR-07 A15: audited with what changed, as the vault's update is */
+            $toolBefore = []; $toolAfter = [];
+            foreach ($allowed as $f) {
+                if (array_key_exists($f, $input) && (string)($storedTooling[$f] ?? '') !== (string)($input[$f] ?? '')) {
+                    $toolBefore[$f] = $storedTooling[$f] ?? null;
+                    $toolAfter[$f] = $input[$f];
+                }
+            }
+            if ($toolAfter !== []) {
+                require_once __DIR__ . '/../../../inc/audit.php';
+                wcc_audit_log('tooling.update', 'toolings', (string)(int)$id, $toolBefore, $toolAfter, 'REST v1');
+            }
             api_response(true, null, 'Tooling updated');
             break;
 
@@ -274,6 +309,8 @@ function handle_toolings($method, $id, $input, $subResource = null, $subId = nul
             if ($stmt->rowCount() === 0) {
                 api_error('Tooling not found or already deleted', 404);
             }
+            require_once __DIR__ . '/../../../inc/audit.php';   /* DR-07 A15: audited, as the vault's retire is */
+            wcc_audit_log('tooling.retire', 'toolings', (string)(int)$id, null, ['deleted' => true], 'REST v1');
             api_response(true, null, 'Tooling soft-deleted');
             break;
 
@@ -318,7 +355,7 @@ function handle_tooling_bom(string $method, int $toolingId, $input, $bomId = nul
             require_api_perm('manage_toolings');
             $partId = (int)($input['part_id'] ?? 0);
             if ($partId <= 0) {
-                api_error('part_id is required');
+                api_error('part_id is required', 422);
             }
             $qty = max(1, (int)($input['quantity'] ?? 1));
             $notes = $input['notes'] ?? null;
@@ -429,7 +466,7 @@ function handle_tooling_documents(string $method, int $toolingId, $input, $docId
             $title = trim((string)($input['doc_title'] ?? ''));
             $path = trim((string)($input['file_path'] ?? ''));
             if ($title === '' || $path === '') {
-                api_error('doc_title and file_path are required (multipart upload uses /api/upload_document.php)');
+                api_error('doc_title and file_path are required (multipart upload uses /api/upload_document.php)', 422);
             }
             $type = $input['doc_type'] ?? 'SOP';
             $user = current_api_user();

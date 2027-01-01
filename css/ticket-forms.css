@@ -1,0 +1,133 @@
+/* Take-over and close-out forms: _maint/takeover.php, _maint/closeout.php (UX walkthrough fixes, 2026-10-15).
+   Tokens only, from css/global.css. */
+
+/* a field the last check found missing or wrong; cleared as soon as the person edits it */
+.form-container .tf-invalid {
+    border-color: var(--danger);
+    box-shadow: 0 0 0 2px var(--danger-bg);
+}
+
+/* a short explanation under a control: why a button is disabled, where a prefilled value came from */
+.form-container .tf-hint {
+    margin: 8px 0 0;
+    font-size: var(--fs-sm, 0.85em);
+    color: var(--text-muted);
+    line-height: 1.45;
+}
+.form-container .tf-hint-prefill {
+    margin: 4px 0 12px;
+    padding: 8px 12px;
+    border-radius: var(--radius-sm, 6px);
+    background: var(--info-bg);
+    border: 1px solid var(--info-border);
+    color: var(--text-secondary);
+}
+
+/* DR-12: where the draft stands, and Discard */
+.form-container .tf-draft { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; justify-content: space-between; margin-top: 16px; font-size: var(--fs-sm, 0.85em); color: var(--text-secondary); }
+.form-container .tf-draft .pill-btn { width: auto; margin: 0; }
+.form-container .tf-draft .pill-btn[hidden] { display: none; }
+
+/* the ticket is closed or voided: the notice replaces the form */
+.form-container .tf-done-actions { margin: 10px 0 0; }
+.form-container .tf-done-actions a { display: inline-block; }
+
+/* OP-71: a start before the report - correct the report time, or keep it as a backfill, with a reason */
+.form-container .tf-backfill {
+    margin: 4px 0 14px;
+    padding: 10px 14px 12px;
+    border: 1px solid var(--info-border);
+    border-radius: var(--radius-sm, 6px);
+    background: var(--info-bg);
+}
+.form-container .tf-backfill legend {
+    padding: 0 6px;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+.form-container .tf-backfill .tf-radio {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    margin: 6px 0;
+    font-weight: 500;
+    cursor: pointer;
+}
+/* global.css sizes every form input with !important (margin 8px/20px, padding 12px): a radio needs the same weight back */
+.form-container .tf-backfill .tf-radio input[type="radio"] {
+    width: 16px !important;
+    height: 16px;
+    margin: 0 !important;
+    padding: 0 !important;
+    flex-shrink: 0;
+    accent-color: var(--text-accent);
+}
+
+/* OP-69: the search box sits right on top of the person-in-charge list it narrows - one control, not two */
+.form-container .pic-search { margin-bottom: 6px !important; }   /* the legacy blanket rule in global.css is !important */
+
+/* OP-96: the parts picked on a ticket form, each a row with its quantity (js/wcc-part-rows.js; the row itself is css/global.css) */
+.form-container .tf-part-rows { list-style: none; margin: 0 0 16px; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.form-container .tf-part-rows:empty { display: none; }
+
+/* OP-104: the machine already has an open ticket - the notice under the machine picker (inc/open_ticket_notice.php) ... */
+.form-container .open-ticket-notice {
+    margin: 4px 0 14px;
+    padding: 10px 14px;
+    border: 1px solid var(--warning-border);
+    border-radius: var(--radius-sm, 6px);
+    background: var(--warning-bg);
+    color: var(--text-primary);
+    font-size: var(--fs-sm, 0.85em);
+    line-height: 1.45;
+}
+.form-container .open-ticket-notice ul { list-style: none; margin: 0; padding: 0; }
+.form-container .open-ticket-notice li { display: flex; flex-wrap: wrap; gap: 2px 12px; margin: 0 0 6px; font-weight: 600; }
+.form-container .open-ticket-notice .open-ticket-fault { flex-basis: 100%; font-weight: 400; overflow-wrap: anywhere; }
+.form-container .open-ticket-notice p { margin: 0; color: var(--text-secondary); }
+
+/* ... and the dialog that asks what to do with the report (inc/open_ticket_modal.php) */
+.otm-message { margin: 0 0 var(--space-4); line-height: 1.45; }
+.otm-cards { display: flex; flex-direction: column; gap: var(--space-3); }
+.otm-card {
+    padding: 12px 14px;
+    border: 1px solid var(--panel-border);
+    border-radius: var(--radius-sm, 6px);
+    background: var(--input-bg);
+}
+.otm-card-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.otm-card-head .otm-link { margin-inline-start: auto; }
+.otm-status { font-size: var(--fs-sm, 0.85em); color: var(--text-secondary); }
+.otm-fault { margin: 8px 0; line-height: 1.45; overflow-wrap: anywhere; white-space: pre-line; }
+.otm-facts { display: flex; flex-wrap: wrap; gap: 6px 22px; margin: 0; font-size: var(--fs-sm, 0.85em); }
+.otm-facts dt { color: var(--text-muted); }
+.otm-facts dd { margin: 0; font-weight: 600; }
+.otm-choices { margin: var(--space-5) 0 0; padding: 0; border: 0; min-inline-size: 0; }
+.otm-choices legend { padding: 0; margin: 0 0 6px; font-weight: 600; }
+.otm-choice { display: flex; align-items: center; gap: 10px; padding: 8px 0; cursor: pointer; }
+.otm-choice[hidden], .otm-hint[hidden], .otm-reason[hidden], .otm-choices[hidden] { display: none; }
+/* global.css sizes every input with !important: a radio needs the same weight back */
+.otm-choice input[type="radio"] { width: 16px !important; height: 16px; margin: 0 !important; padding: 0 !important; flex-shrink: 0; accent-color: var(--text-accent); }
+.otm-hint { margin: 6px 0 0; font-size: var(--fs-sm, 0.85em); color: var(--text-muted); line-height: 1.45; }
+.otm-link, .form-container .open-ticket-notice a { color: var(--text-accent); }
+
+/* One entry of a ticket's repair history (inc/ticket_timeline.php): Active Tickets, the sign-off page and the take-over form */
+.timeline-entry {
+    background: var(--surface-1);
+    padding: 12px; border-radius: var(--radius-sm);
+    border: 1px solid var(--panel-border);
+    box-shadow: var(--shadow-1);
+}
+.hold-entry-head { font-weight: 800; color: var(--warning); margin-bottom: 4px; }
+/* OP-71: a repair entry that starts before the ticket was reported */
+.backfill-chip {
+    display: inline-block; margin-top: 6px; font-size: var(--fs-xs); font-weight: 700;
+    background: var(--info-bg, rgba(56, 189, 248, 0.12)); color: var(--info, #38bdf8);
+    padding: 2px 8px; border-radius: var(--radius-sm); border: 1px solid var(--info-border, rgba(56, 189, 248, 0.4));
+}
+
+/* OP-107: the earlier entries above the take-over form, newest first; the older ones fold away */
+.tf-earlier { margin: 0 0 22px; }
+.tf-earlier h2 { margin: 18px 0 12px; font-size: 1.1em; color: var(--text-accent); }
+.tf-earlier-list { display: flex; flex-direction: column; gap: 10px; overflow-wrap: anywhere; }
+.tf-earlier summary { margin: 10px 0; padding: 6px 0; cursor: pointer; font-weight: 600; color: var(--text-accent); }

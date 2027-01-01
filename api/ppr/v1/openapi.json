@@ -1,0 +1,3373 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "PPR REST API",
+    "version": "1.1.0",
+    "description": "Production Performance Reporting (WorkBlocks) gateway. The guide with examples is api/REST.md.\n\nBase: `/api/ppr/v1/` (rewrite) or `/api/ppr/v1/index.php/` (PATH_INFO). The module endpoints `/api/ppr/*.php` take the same requests: this gateway forwards to them. Scheduling (schedule.php), plans (plans.php) and scrap reasons (scrap.php) have module endpoints only.\n\n**Auth (any one):**\n- `Authorization: Bearer <token>` or `X-PPR-Session: <token>` from POST /auth/login (12 hours)\n- `X-API-Key: <key>` or `Authorization: ApiKey <key>` (issued on /_ppr/integrations.php or by POST /api-keys)\n\nThe gateway does not take the browser's session cookie. `x-permission` on every operation names who may call it: the plant accounts' `ppr.*` permissions (CMMS Access & Roles), within the projects the account or key may use. A key stored without a permission list holds ppr.view, ppr.execute and ppr.reports; a key never holds ppr.integrations or ppr.data.\n\n**Answers:** `{\"status\":\"success\",\"apiVersion\":\"v1\",...}` or the Error schema. 400 malformed request, 401 not signed in, 403 missing permission or project, 404 no such item, 405 method not routed, 409 conflicts with what is stored, 410 withdrawn (/users), 413 an upload larger than the server accepts, 422 a rule refused the input, 429 too many failed sign-ins, 500 a server fault (no detail; `ref` names it in the server log), 503 database unavailable or attachment storage unprotected. A database constraint is not a server fault: a duplicate or a row still in use answers 409, a reference to a missing row 422.\n\nAccount administration (/users, /users/{id}) is withdrawn: 410 to every method since 2026-10-14 - people are managed in People & Competence (/_pcm/). Uploads go to POST /attachments as multipart/form-data."
+  },
+  "servers": [
+    { "url": "/api/ppr/v1", "description": "Rewrite (preferred)" },
+    { "url": "/api/ppr/v1/index.php", "description": "PATH_INFO fallback" }
+  ],
+  "tags": [
+    { "name": "Auth" },
+    { "name": "Catalog" },
+    { "name": "WorkBlocks" },
+    { "name": "Reports" },
+    { "name": "Analytics" },
+    { "name": "Attachments" },
+    { "name": "Integrations" },
+    { "name": "Admin" }
+  ],
+  "components": {
+    "securitySchemes": {
+      "BearerSession": { "type": "http", "scheme": "bearer", "description": "Session token from POST /auth/login" },
+      "PprSessionHeader": { "type": "apiKey", "in": "header", "name": "X-PPR-Session" },
+      "ApiKeyHeader": { "type": "apiKey", "in": "header", "name": "X-API-Key", "description": "Integration key" }
+    },
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "description": "Every refusal: status, message, apiVersion and error {code, message} - the gateway's own (404 unknown route, 405 of a method it does not route, 410 of a withdrawn route, 413 an upload larger than the server accepts, 503) and the module endpoint's, which the gateway passes on with the endpoint's status, message and other fields (ref, redirect, field, event, reason, errors, needApproval ...). A 5xx that hides a server fault carries ref, the reference under which the details are in the server log.",
+        "properties": {
+          "status": { "type": "string", "example": "error" },
+          "message": { "type": "string" },
+          "apiVersion": { "type": "string", "example": "v1" },
+          "ref": { "type": "string", "description": "Server-log reference of a hidden 5xx (8 hex characters)" },
+          "field": { "type": "string", "description": "A webhook refusal (422): the field it is about, url or events" },
+          "event": { "type": "string", "description": "A webhook refusal (422): the event name the module does not send" },
+          "reason": { "type": "string", "description": "A webhook address refusal (422): url, url_credentials, url_host, url_resolve or url_private" },
+          "error": { "type": "object", "properties": { "code": { "type": "integer" }, "message": { "type": "string" } } }
+        }
+      },
+      "Success": {
+        "type": "object",
+        "properties": { "status": { "type": "string", "example": "success" }, "apiVersion": { "type": "string", "example": "v1" } }
+      }
+    },
+    "responses": {
+      "Unauthorized": {
+        "description": "Not signed in: no valid session token or API key",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+      },
+      "Forbidden": {
+        "description": "The caller lacks the permission x-permission names",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+      },
+      "UsersGone": {
+        "description": "Gone since 2026-10-14, to every method and every caller, before anything is read or changed: people - accounts, roles, permissions and passwords - are managed in People & Competence (/_pcm/). The answer names it: {use: \"/_pcm/\", replacements: {people: \"/_pcm/people.php\", roles: \"/_pcm/roles.php\"}}",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+      },
+      "WebhookRule": {
+        "description": "The check of the Integrations page (/_ppr/integrations.php) refused it - the same functions, with the page's message; nothing is stored. field \"events\": a name the module does not send (named in event), or an empty list. field \"url\", with reason: url (not a full http(s) address), url_credentials (a user name or password in it), url_host (a host written in a way that is refused, e.g. a bare number), url_resolve (the host does not resolve), url_private (it resolves to a loopback, private, link-local, CGNAT, multicast or reserved address).",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+      },
+      "NotFound": {
+        "description": "Not found",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+      },
+      "NotAllowed": {
+        "description": "Method not allowed: this resource does not take it (answered after the sign-in and permission checks)",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+      },
+      "CatalogRule": {
+        "description": "A rule of the setup page refused the input; the message is the page's",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+      },
+      "CatalogInUse": {
+        "description": "It is in use (a production record, a schedule row, a plan, a line state, a line lock or a product) and stays; the message names the use. Deactivate it instead (active: false).",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+      }
+    },
+    "requestBodies": {
+      "ApiKeyUpdate": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "properties": {
+                "name": { "type": "string" },
+                "active": { "type": "boolean" },
+                "permissions": { "type": "array", "items": { "type": "string" } },
+                "allProjects": { "type": "boolean" },
+                "projectIds": { "type": "array", "items": { "type": "string" } }
+              }
+            }
+          }
+        }
+      },
+      "WebhookUpdate": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "properties": {
+                "name": { "type": "string" },
+                "url": { "type": "string", "description": "Checked like a new one (422 naming the reason); left out: the stored address is kept as it is" },
+                "active": { "type": "boolean", "description": "true on a paused webhook re-checks its stored address, as the Integrations page does (422)" },
+                "secret": { "type": "string", "description": "\"\" removes it" },
+                "events": { "type": "array", "items": { "type": "string" }, "description": "Checked like a new one: at least one, each one the module sends or \"*\" (422); left out: kept as stored" }
+              }
+            }
+          }
+        }
+      },
+      "SettingsChange": {
+        "required": true,
+        "description": "Only the fields sent change; a webhookUrl an older client sends is ignored",
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "properties": {
+                "basePublicUrl": {
+                  "type": "string",
+                  "description": "http(s) origin report links start with: scheme, host, optional port and path; \"\" = derive"
+                },
+                "retentionDays": { "type": "integer", "description": "At least 1" },
+                "targetBandPct": { "type": "number", "description": "0..50" },
+                "maxLogHours": { "type": "integer", "description": "1..16: the standard hour grid of a block" }
+              }
+            }
+          }
+        }
+      },
+      "WorkBlockChange": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "properties": {
+                "lineId": { "type": "string" },
+                "projectId": { "type": "string" },
+                "productId": { "type": "string" },
+                "shiftId": { "type": "string" },
+                "businessDate": { "type": "string", "description": "Y-m-d (today)", "format": "date" },
+                "startAt": { "type": "string", "description": "Default: the suggested start of the shift" },
+                "endAt": { "type": "string" },
+                "remarks": { "type": "string" },
+                "quantity": { "type": "number" },
+                "items": { "type": "array", "items": { "type": "object" } },
+                "overtimeHours": { "type": "integer", "description": "0..16" },
+                "planQuantity": { "type": "number" },
+                "action": {
+                  "type": "string",
+                  "description": "update (the gateway's default) | addOvertime | close | void | archiveException | delete (= archiveException) | archiveExceptionMany | purgeException",
+                  "enum": [
+                    "update",
+                    "addOvertime",
+                    "close",
+                    "void",
+                    "archiveException",
+                    "delete",
+                    "archiveExceptionMany",
+                    "purgeException"
+                  ]
+                },
+                "hours": {
+                  "type": "array",
+                  "items": { "type": "object" },
+                  "description": "The hour matrix (as GET returns it); an hour that has not begun may carry values only with ppr.supervise"
+                },
+                "addOvertime": { "type": "boolean" },
+                "reason": { "type": "string", "description": "void / archiveException: the reason (alias voidReason)" },
+                "voidReason": { "type": "string" },
+                "logIds": { "type": "array", "items": { "type": "string" }, "description": "archiveExceptionMany" },
+                "exceptionId": { "type": "string", "description": "purgeException (default: the path id)" }
+              }
+            }
+          }
+        }
+      },
+      "ShiftLinesSwitch": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": ["businessDate", "shiftId"],
+              "properties": {
+                "action": { "type": "string", "description": "set (default) | setMany" },
+                "businessDate": { "type": "string", "format": "date" },
+                "shiftId": { "type": "string" },
+                "lineId": { "type": "string", "description": "set" },
+                "lineIds": { "type": "array", "items": { "type": "string" }, "description": "setMany" },
+                "enabled": { "type": "boolean", "description": "Default true" }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "security": [{ "BearerSession": [] }, { "PprSessionHeader": [] }, { "ApiKeyHeader": [] }],
+  "paths": {
+    "/": {
+      "get": {
+        "summary": "API discovery: name, version, auth hints, the resource list",
+        "x-permission": "public",
+        "security": [],
+        "responses": { "200": { "description": "Resource index, auth hints, time" } }
+      }
+    },
+    "/openapi.json": {
+      "get": {
+        "summary": "This OpenAPI document",
+        "x-permission": "public",
+        "security": [],
+        "responses": { "200": { "description": "OpenAPI 3.0 JSON" } }
+      }
+    },
+    "/health": {
+      "get": {
+        "summary": "Health",
+        "tags": ["Admin"],
+        "x-permission": "public; the row counts need ppr.view or a call from the server itself",
+        "security": [],
+        "responses": {
+          "200": { "description": "{service: \"ppr\", ok: true, time} (+ counts with the detail)" },
+          "503": {
+            "description": "The database cannot be reached: Database unavailable (the gateway's own check), or ppr health check failed (the module's)",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/auth/login": {
+      "post": {
+        "summary": "Sign in: a session token for 12 hours",
+        "tags": ["Auth"],
+        "x-permission": "public (a plant account)",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["username", "password"],
+                "properties": { "username": { "type": "string" }, "password": { "type": "string" } }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "{token, expiresAt, user}" },
+          "400": {
+            "description": "Username and password required",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": {
+            "description": "Invalid username or password",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "403": {
+            "description": "The account must change its password or answer its picture passcode first ({redirect}); no token is issued",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "429": {
+            "description": "Too many failed sign-ins from this address",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/auth/logout": {
+      "post": {
+        "summary": "End the session token sent",
+        "tags": ["Auth"],
+        "x-permission": "the token being ended",
+        "responses": { "200": { "description": "Logged out" } }
+      }
+    },
+    "/auth/password": {
+      "post": {
+        "summary": "Change your own password",
+        "tags": ["Auth"],
+        "x-permission": "signed in (a person)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["currentPassword", "newPassword"],
+                "properties": {
+                  "currentPassword": { "type": "string" },
+                  "newPassword": { "type": "string", "description": "At least 4 characters" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Password updated: the person's one plant password" },
+          "400": {
+            "description": "New password shorter than 4 characters",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": {
+            "description": "Current password is incorrect (throttled like a sign-in)",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      },
+      "put": {
+        "summary": "Change your own password (alias)",
+        "tags": ["Auth"],
+        "x-permission": "signed in (a person)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["currentPassword", "newPassword"],
+                "properties": {
+                  "currentPassword": { "type": "string" },
+                  "newPassword": { "type": "string", "description": "At least 4 characters" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Password updated: the person's one plant password" },
+          "400": {
+            "description": "New password shorter than 4 characters",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": {
+            "description": "Current password is incorrect (throttled like a sign-in)",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      },
+      "patch": {
+        "summary": "Change your own password (alias)",
+        "tags": ["Auth"],
+        "x-permission": "signed in (a person)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["currentPassword", "newPassword"],
+                "properties": {
+                  "currentPassword": { "type": "string" },
+                  "newPassword": { "type": "string", "description": "At least 4 characters" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Password updated: the person's one plant password" },
+          "400": {
+            "description": "New password shorter than 4 characters",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": {
+            "description": "Current password is incorrect (throttled like a sign-in)",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/auth/me": {
+      "get": {
+        "summary": "Who am I (session or API key)",
+        "tags": ["Auth"],
+        "x-permission": "signed in",
+        "responses": {
+          "200": {
+            "description": "{user: {id, username, displayName, role (a label), permissions[], projectIds, allProjects, authType}}"
+          },
+          "401": {
+            "description": "Not logged in",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/auth": {
+      "get": {
+        "summary": "Who am I (alias of /auth/me)",
+        "tags": ["Auth"],
+        "x-permission": "signed in",
+        "responses": {
+          "200": {
+            "description": "{user: {id, username, displayName, role (a label), permissions[], projectIds, allProjects, authType}}"
+          },
+          "401": {
+            "description": "Not logged in",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/api-keys": {
+      "get": {
+        "summary": "List API keys (never the secret)",
+        "tags": ["Integrations"],
+        "x-permission": "ppr.integrations (a person's token: a key never holds it)",
+        "responses": {
+          "200": { "description": "{apiKeys: [...]} (secrets never returned)" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      },
+      "post": {
+        "summary": "Create an API key; the key is in this answer only",
+        "tags": ["Integrations"],
+        "x-permission": "ppr.integrations (a person's token: a key never holds it)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                  "name": { "type": "string" },
+                  "permissions": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "ppr.* names; omitted or empty: ppr.view, ppr.execute, ppr.reports"
+                  },
+                  "allProjects": { "type": "boolean", "description": "true: no project restriction" },
+                  "projectIds": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "The projects the key may touch (ignored with allProjects; none given = all)"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "{apiKey: {id, name, keyPrefix, key, permissions, projectIds}, message}. Audited; announced as api_key.created."
+          },
+          "400": {
+            "description": "name required; permissions not a list of names; a list naming ppr.integrations or ppr.data",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      }
+    },
+    "/api-keys/{id}": {
+      "patch": {
+        "summary": "Update an API key: name, active, permissions, project scope",
+        "tags": ["Integrations"],
+        "x-permission": "ppr.integrations (a person's token: a key never holds it)",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": { "$ref": "#/components/requestBodies/ApiKeyUpdate" },
+        "responses": {
+          "200": { "description": "API key updated (audited)" },
+          "400": {
+            "description": "name empty; permissions refused as on create",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": {
+            "description": "API key not found",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      },
+      "put": {
+        "summary": "Update an API key (alias)",
+        "tags": ["Integrations"],
+        "x-permission": "ppr.integrations (a person's token: a key never holds it)",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": { "$ref": "#/components/requestBodies/ApiKeyUpdate" },
+        "responses": {
+          "200": { "description": "API key updated (audited)" },
+          "400": {
+            "description": "name empty; permissions refused as on create",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": {
+            "description": "API key not found",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete an API key",
+        "tags": ["Integrations"],
+        "x-permission": "ppr.integrations (a person's token: a key never holds it)",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "API key deleted (also when there was none; audited when there was)" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      }
+    },
+    "/webhooks": {
+      "get": {
+        "summary": "List webhooks, the event catalog and (?deliveries=1) the last deliveries",
+        "tags": ["Integrations"],
+        "x-permission": "ppr.integrations (a person's token)",
+        "parameters": [
+          {
+            "name": "deliveries",
+            "in": "query",
+            "schema": { "type": "string" },
+            "description": "Any value: include the last deliveries"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": { "type": "integer" },
+            "description": "Deliveries, 1..100 (30)"
+          }
+        ],
+        "responses": {
+          "200": { "description": "{webhooks: [...], count, eventCatalog[], deliveries[]}" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      },
+      "post": {
+        "summary": "Create a webhook, or {action: \"test\"}",
+        "description": "The checks of the Integrations page (/_ppr/integrations.php), through the same functions (inc/module_integrations.php): every event name must be one the module sends, or \"*\" for all of them, and there must be at least one; the address must be a full http(s) address without a user name and resolve to public addresses only. A refusal is 422 with the page's message, naming the event (event) or the reason (reason); nothing is stored. Webhooks stored before these checks are left as they are. Every delivery checks the address again and logs a refused one.",
+        "tags": ["Integrations"],
+        "x-permission": "ppr.integrations (a person's token)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "description": "\"test\": send test.ping to the active webhooks instead of creating one"
+                  },
+                  "name": { "type": "string" },
+                  "url": {
+                    "type": "string",
+                    "description": "Required. A full http:// or https:// address, no user name or password, a host that resolves to public addresses only (422 naming the reason otherwise); checked again before every delivery"
+                  },
+                  "secret": {
+                    "type": "string",
+                    "description": "Optional: signs each delivery, X-PPR-Signature: sha256=<hex HMAC-SHA256 of the raw body>"
+                  },
+                  "active": { "type": "boolean", "description": "Optional, default true; false creates it paused (checked all the same)" },
+                  "events": {
+                    "type": "array",
+                    "description": "The events to receive, at least one; [\"*\"] = all, and what is stored when events is left out. An unknown name or [] is 422; not a list is 400",
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "*",
+                        "workblock.opened",
+                        "workblock.updated",
+                        "workblock.closed",
+                        "workblock.voided",
+                        "api_key.created",
+                        "attachment.created",
+                        "test.ping"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Test event dispatched: {result: {delivered, failed}}" },
+          "201": { "description": "{webhook: {id, name, url, events, active}}: the events as stored (\"*\" alone when it was among them); audited" },
+          "400": {
+            "description": "No url (Valid http(s) url required), or events that is not a list",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "422": { "$ref": "#/components/responses/WebhookRule" }
+        }
+      }
+    },
+    "/webhooks/{id}": {
+      "patch": {
+        "summary": "Update a webhook",
+        "tags": ["Integrations"],
+        "x-permission": "ppr.integrations (a person's token)",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": { "$ref": "#/components/requestBodies/WebhookUpdate" },
+        "responses": {
+          "200": { "description": "{message: \"Webhook updated\", webhook: {id, name, url, events, active}}; audited when something changed" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": {
+            "description": "Webhook not found",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "400": {
+            "description": "id required; url empty or not text; events not a list",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "422": { "$ref": "#/components/responses/WebhookRule" }
+        }
+      },
+      "put": {
+        "summary": "Update a webhook (alias)",
+        "tags": ["Integrations"],
+        "x-permission": "ppr.integrations (a person's token)",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": { "$ref": "#/components/requestBodies/WebhookUpdate" },
+        "responses": {
+          "200": { "description": "{message: \"Webhook updated\", webhook: {id, name, url, events, active}}; audited when something changed" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": {
+            "description": "Webhook not found",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "400": {
+            "description": "id required; url empty or not text; events not a list",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "422": { "$ref": "#/components/responses/WebhookRule" }
+        }
+      },
+      "delete": {
+        "summary": "Delete a webhook and its delivery log",
+        "tags": ["Integrations"],
+        "x-permission": "ppr.integrations (a person's token)",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "Webhook deleted (also when there was none; audited when there was)" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      }
+    },
+    "/attachments": {
+      "get": {
+        "summary": "List the attachments of one item",
+        "tags": ["Attachments"],
+        "x-permission": "ppr.view",
+        "parameters": [
+          { "name": "entityType", "in": "query", "schema": { "type": "string" }, "description": "e.g. log" },
+          { "name": "entityId", "in": "query", "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "{attachments: [{id, entityType, entityId, originalName, mime, sizeBytes, note, uploadedBy, uploadedByName, createdAt, url}], count}"
+          },
+          "400": {
+            "description": "entityType and entityId required",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      },
+      "post": {
+        "summary": "Upload an attachment (multipart/form-data)",
+        "description": "multipart/form-data with the fields file, entityType, entityId and note, as POST /api/ppr/attachments.php takes it. The gateway passes the file and the fields on unchanged and the module endpoint decides: the permission, the type by extension (jpg, jpeg, png, gif, webp, pdf, txt, csv), at most 8 MB, entityType / entityId at most 64 characters, note at most 500. The gateway refuses only what it cannot pass on: 413, and 400 for a field carrying several files or an upload that broke off. Purging an exception (PATCH /logs/{id} purgeException) removes the attachments that belonged only to it.",
+        "tags": ["Attachments"],
+        "x-permission": "ppr.execute",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": ["file", "entityType", "entityId"],
+                "properties": {
+                  "file": { "type": "string", "format": "binary", "description": "One file; its type is decided by its extension" },
+                  "entityType": { "type": "string", "description": "e.g. log or exception; at most 64 characters" },
+                  "entityId": { "type": "string", "description": "At most 64 characters" },
+                  "note": { "type": "string", "description": "Optional, at most 500 characters" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "{attachment: {id, entityType, entityId, originalName, mime, sizeBytes, note, url}}; announced as attachment.created"
+          },
+          "400": {
+            "description": "entityType / entityId missing or over 64 characters, note over 500, no file (field \"file\" - a JSON body carries none), upload failed, over 8 MB, type not allowed; at the gateway: a field carrying several files",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "413": {
+            "description": "Larger than the server accepts (post_max_size / upload_max_filesize): nothing was passed on",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "503": {
+            "description": "Attachment storage is not protected (uploads/ppr/.htaccess missing): nothing was stored",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete an attachment, row and file (body {id} or ?id=)",
+        "description": "Only the account or key that uploaded it, and never one that belongs to a WorkBlock that is closed or voided, or to an exception (its id or the WorkBlock it archived) - those go only by a delete on the PPR data page, a restore that does not bring the WorkBlock back, or the purge of the exception. Checked under the WorkBlock's lock. Audited (attachment.delete, with its name, size and entity).",
+        "tags": ["Attachments"],
+        "x-permission": "ppr.execute, and the uploader only",
+        "parameters": [{ "name": "id", "in": "query", "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "{message: \"Attachment deleted\", by}" },
+          "400": {
+            "description": "id required (none, or not a string)",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": {
+            "description": "No ppr.execute; or not the uploader (an attachment with no uploader recorded cannot be deleted here at all)",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": {
+            "description": "It belongs to a closed or voided WorkBlock, or to an exception: it can never be deleted on its own",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/attachments/{id}": {
+      "get": {
+        "summary": "Download an attachment",
+        "tags": ["Attachments"],
+        "x-permission": "ppr.view",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": {
+            "description": "The file, passed on as the module endpoint sends it. Content-Type from the stored extension (never sniffed), X-Content-Type-Options: nosniff, Content-Security-Policy: sandbox; default-src 'none'. Images inline; PDF, text and CSV as a download (Content-Disposition: attachment)."
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": {
+            "description": "Not found, or the file is missing on disk",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete an attachment, row and file",
+        "description": "Only the account or key that uploaded it, and never one that belongs to a WorkBlock that is closed or voided, or to an exception (its id or the WorkBlock it archived) - those go only by a delete on the PPR data page, a restore that does not bring the WorkBlock back, or the purge of the exception. Checked under the WorkBlock's lock. Audited (attachment.delete, with its name, size and entity).",
+        "tags": ["Attachments"],
+        "x-permission": "ppr.execute, and the uploader only",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "{message: \"Attachment deleted\", by}" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": {
+            "description": "No ppr.execute; or not the uploader (an attachment with no uploader recorded cannot be deleted here at all)",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": {
+            "description": "It belongs to a closed or voided WorkBlock, or to an exception: it can never be deleted on its own",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/lines": {
+      "get": {
+        "summary": "List the lines",
+        "tags": ["Catalog"],
+        "x-permission": "ppr.view",
+        "parameters": [
+          {
+            "name": "for",
+            "in": "query",
+            "schema": { "type": "string" },
+            "description": "logging: only active lines the caller may log"
+          }
+        ],
+        "responses": {
+          "200": { "description": "{lines: [...]}" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      },
+      "post": {
+        "summary": "Create a line",
+        "description": "Through the setup page's rules and audit (inc/ppr_setup.php).",
+        "tags": ["Catalog"],
+        "x-permission": "ppr.config.edit",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                  "name": { "type": "string" },
+                  "code": { "type": "string" },
+                  "sortOrder": { "type": "integer" },
+                  "projectId": { "type": "string", "description": "Locks the line to a project (\"\" for none)" },
+                  "active": { "type": "boolean", "description": "false deactivates (the way out for a row in use)" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": { "description": "{id}" },
+          "400": {
+            "description": "name required",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "422": { "$ref": "#/components/responses/CatalogRule" }
+        }
+      },
+      "put": {
+        "summary": "Update a line (id in the body)",
+        "description": "Only the fields sent change.",
+        "tags": ["Catalog"],
+        "x-permission": "ppr.config.edit",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                  "id": { "type": "string" },
+                  "name": { "type": "string" },
+                  "code": { "type": "string" },
+                  "sortOrder": { "type": "integer" },
+                  "projectId": { "type": "string", "description": "Locks the line to a project (\"\" for none)" },
+                  "active": { "type": "boolean", "description": "false deactivates (the way out for a row in use)" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Updated" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "422": { "$ref": "#/components/responses/CatalogRule" }
+        }
+      },
+      "patch": {
+        "summary": "Update a line (id in the body)",
+        "tags": ["Catalog"],
+        "x-permission": "ppr.config.edit",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                  "id": { "type": "string" },
+                  "name": { "type": "string" },
+                  "code": { "type": "string" },
+                  "sortOrder": { "type": "integer" },
+                  "projectId": { "type": "string", "description": "Locks the line to a project (\"\" for none)" },
+                  "active": { "type": "boolean", "description": "false deactivates (the way out for a row in use)" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Updated" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "422": { "$ref": "#/components/responses/CatalogRule" }
+        }
+      },
+      "delete": {
+        "summary": "Delete a line (body {id} or ?id=)",
+        "description": "A line a record, a schedule row, a plan or a shift's line state uses answers 409 naming that use. An edit keeps the line's CMMS link.",
+        "tags": ["Catalog"],
+        "x-permission": "ppr.config.edit",
+        "parameters": [{ "name": "id", "in": "query", "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "Deleted" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/CatalogInUse" }
+        }
+      }
+    },
+    "/lines/{id}": {
+      "get": {
+        "summary": "One line",
+        "tags": ["Catalog"],
+        "x-permission": "ppr.view",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" },
+            "description": "The id (GET also matches the code)"
+          }
+        ],
+        "responses": {
+          "200": { "description": "{line: {...}}" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      },
+      "put": {
+        "summary": "Update a line",
+        "tags": ["Catalog"],
+        "x-permission": "ppr.config.edit",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" },
+            "description": "The id (GET also matches the code)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": { "type": "string" },
+                  "code": { "type": "string" },
+                  "sortOrder": { "type": "integer" },
+                  "projectId": { "type": "string", "description": "Locks the line to a project (\"\" for none)" },
+                  "active": { "type": "boolean", "description": "false deactivates (the way out for a row in use)" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Updated" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "422": { "$ref": "#/components/responses/CatalogRule" }
+        }
+      },
+      "patch": {
+        "summary": "Update a line",
+        "tags": ["Catalog"],
+        "x-permission": "ppr.config.edit",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" },
+            "description": "The id (GET also matches the code)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": { "type": "string" },
+                  "code": { "type": "string" },
+                  "sortOrder": { "type": "integer" },
+                  "projectId": { "type": "string", "description": "Locks the line to a project (\"\" for none)" },
+                  "active": { "type": "boolean", "description": "false deactivates (the way out for a row in use)" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Updated" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "422": { "$ref": "#/components/responses/CatalogRule" }
+        }
+      },
+      "delete": {
+        "summary": "Delete a line",
+        "description": "A line a record, a schedule row, a plan or a shift's line state uses answers 409 naming that use. An edit keeps the line's CMMS link.",
+        "tags": ["Catalog"],
+        "x-permission": "ppr.config.edit",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" },
+            "description": "The id (GET also matches the code)"
+          }
+        ],
+        "responses": {
+          "200": { "description": "Deleted" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/CatalogInUse" }
+        }
+      }
+    },
+    "/projects": {
+      "get": {
+        "summary": "List the projects",
+        "tags": ["Catalog"],
+        "x-permission": "ppr.view",
+        "responses": {
+          "200": { "description": "{projects: [...]}" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      },
+      "post": {
+        "summary": "Create a project",
+        "description": "Through the setup page's rules and audit (inc/ppr_setup.php).",
+        "tags": ["Catalog"],
+        "x-permission": "ppr.config.edit",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                  "name": { "type": "string" },
+                  "description": { "type": "string" },
+                  "active": { "type": "boolean", "description": "false deactivates (the way out for a row in use)" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": { "description": "{id}" },
+          "400": {
+            "description": "name required",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "422": { "$ref": "#/components/responses/CatalogRule" }
+        }
+      },
+      "put": {
+        "summary": "Update a project (id in the body)",
+        "description": "Only the fields sent change.",
+        "tags": ["Catalog"],
+        "x-permission": "ppr.config.edit",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                  "id": { "type": "string" },
+                  "name": { "type": "string" },
+                  "description": { "type": "string" },
+                  "active": { "type": "boolean", "description": "false deactivates (the way out for a row in use)" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Updated" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "422": { "$ref": "#/components/responses/CatalogRule" }
+        }
+      },
+      "patch": {
+        "summary": "Update a project (id in the body)",
+        "tags": ["Catalog"],
+        "x-permission": "ppr.config.edit",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                  "id": { "type": "string" },
+                  "name": { "type": "string" },
+                  "description": { "type": "string" },
+                  "active": { "type": "boolean", "description": "false deactivates (the way out for a row in use)" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Updated" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "422": { "$ref": "#/components/responses/CatalogRule" }
+        }
+      },
+      "delete": {
+        "summary": "Delete a project (body {id} or ?id=)",
+        "description": "A project is deleted with its unused products, in one transaction; refused with 409 while a record, a line lock or one of its products still uses it.",
+        "tags": ["Catalog"],
+        "x-permission": "ppr.config.edit",
+        "parameters": [{ "name": "id", "in": "query", "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "Deleted" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/CatalogInUse" }
+        }
+      }
+    },
+    "/projects/{id}": {
+      "get": {
+        "summary": "One project",
+        "tags": ["Catalog"],
+        "x-permission": "ppr.view",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" },
+            "description": "The id (GET also matches the code)"
+          }
+        ],
+        "responses": {
+          "200": { "description": "{project: {...}}" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      },
+      "put": {
+        "summary": "Update a project",
+        "tags": ["Catalog"],
+        "x-permission": "ppr.config.edit",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" },
+            "description": "The id (GET also matches the code)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": { "type": "string" },
+                  "description": { "type": "string" },
+                  "active": { "type": "boolean", "description": "false deactivates (the way out for a row in use)" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Updated" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "422": { "$ref": "#/components/responses/CatalogRule" }
+        }
+      },
+      "patch": {
+        "summary": "Update a project",
+        "tags": ["Catalog"],
+        "x-permission": "ppr.config.edit",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" },
+            "description": "The id (GET also matches the code)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": { "type": "string" },
+                  "description": { "type": "string" },
+                  "active": { "type": "boolean", "description": "false deactivates (the way out for a row in use)" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Updated" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "422": { "$ref": "#/components/responses/CatalogRule" }
+        }
+      },
+      "delete": {
+        "summary": "Delete a project",
+        "description": "A project is deleted with its unused products, in one transaction; refused with 409 while a record, a line lock or one of its products still uses it.",
+        "tags": ["Catalog"],
+        "x-permission": "ppr.config.edit",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" },
+            "description": "The id (GET also matches the code)"
+          }
+        ],
+        "responses": {
+          "200": { "description": "Deleted" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/CatalogInUse" }
+        }
+      }
+    },
+    "/products": {
+      "get": {
+        "summary": "List the products",
+        "tags": ["Catalog"],
+        "x-permission": "ppr.view",
+        "parameters": [{ "name": "q", "in": "query", "schema": { "type": "string" }, "description": "Search" }],
+        "responses": {
+          "200": { "description": "{products: [...]}" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      },
+      "post": {
+        "summary": "Create a product",
+        "description": "Through the setup page's rules and audit (inc/ppr_setup.php).",
+        "tags": ["Catalog"],
+        "x-permission": "ppr.config.edit",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["name", "projectId"],
+                "properties": {
+                  "projectId": { "type": "string" },
+                  "name": { "type": "string" },
+                  "code": { "type": "string" },
+                  "targetUphMin": { "type": "number" },
+                  "targetUphMax": { "type": "number" },
+                  "active": { "type": "boolean", "description": "false deactivates (the way out for a row in use)" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": { "description": "{id}" },
+          "400": {
+            "description": "name and projectId required; target UPH min greater than max",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "422": { "$ref": "#/components/responses/CatalogRule" }
+        }
+      },
+      "put": {
+        "summary": "Update a product (id in the body)",
+        "description": "Only the fields sent change.",
+        "tags": ["Catalog"],
+        "x-permission": "ppr.config.edit",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                  "id": { "type": "string" },
+                  "projectId": { "type": "string" },
+                  "name": { "type": "string" },
+                  "code": { "type": "string" },
+                  "targetUphMin": { "type": "number" },
+                  "targetUphMax": { "type": "number" },
+                  "active": { "type": "boolean", "description": "false deactivates (the way out for a row in use)" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Updated" },
+          "400": {
+            "description": "Target UPH min cannot be greater than max",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "422": { "$ref": "#/components/responses/CatalogRule" }
+        }
+      },
+      "patch": {
+        "summary": "Update a product (id in the body)",
+        "tags": ["Catalog"],
+        "x-permission": "ppr.config.edit",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                  "id": { "type": "string" },
+                  "projectId": { "type": "string" },
+                  "name": { "type": "string" },
+                  "code": { "type": "string" },
+                  "targetUphMin": { "type": "number" },
+                  "targetUphMax": { "type": "number" },
+                  "active": { "type": "boolean", "description": "false deactivates (the way out for a row in use)" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Updated" },
+          "400": {
+            "description": "Target UPH min cannot be greater than max",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "422": { "$ref": "#/components/responses/CatalogRule" }
+        }
+      },
+      "delete": {
+        "summary": "Delete a product (body {id} or ?id=)",
+        "description": "A product a record names (also inside a record's items or hours) answers 409 naming that use.",
+        "tags": ["Catalog"],
+        "x-permission": "ppr.config.edit",
+        "parameters": [{ "name": "id", "in": "query", "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "Deleted" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/CatalogInUse" }
+        }
+      }
+    },
+    "/products/{id}": {
+      "get": {
+        "summary": "One product",
+        "tags": ["Catalog"],
+        "x-permission": "ppr.view",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" },
+            "description": "The id (GET also matches the code)"
+          }
+        ],
+        "responses": {
+          "200": { "description": "{product: {...}}" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      },
+      "put": {
+        "summary": "Update a product",
+        "tags": ["Catalog"],
+        "x-permission": "ppr.config.edit",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" },
+            "description": "The id (GET also matches the code)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "projectId": { "type": "string" },
+                  "name": { "type": "string" },
+                  "code": { "type": "string" },
+                  "targetUphMin": { "type": "number" },
+                  "targetUphMax": { "type": "number" },
+                  "active": { "type": "boolean", "description": "false deactivates (the way out for a row in use)" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Updated" },
+          "400": {
+            "description": "Target UPH min cannot be greater than max",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "422": { "$ref": "#/components/responses/CatalogRule" }
+        }
+      },
+      "patch": {
+        "summary": "Update a product",
+        "tags": ["Catalog"],
+        "x-permission": "ppr.config.edit",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" },
+            "description": "The id (GET also matches the code)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "projectId": { "type": "string" },
+                  "name": { "type": "string" },
+                  "code": { "type": "string" },
+                  "targetUphMin": { "type": "number" },
+                  "targetUphMax": { "type": "number" },
+                  "active": { "type": "boolean", "description": "false deactivates (the way out for a row in use)" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Updated" },
+          "400": {
+            "description": "Target UPH min cannot be greater than max",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "422": { "$ref": "#/components/responses/CatalogRule" }
+        }
+      },
+      "delete": {
+        "summary": "Delete a product",
+        "description": "A product a record names (also inside a record's items or hours) answers 409 naming that use.",
+        "tags": ["Catalog"],
+        "x-permission": "ppr.config.edit",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" },
+            "description": "The id (GET also matches the code)"
+          }
+        ],
+        "responses": {
+          "200": { "description": "Deleted" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/CatalogInUse" }
+        }
+      }
+    },
+    "/shifts": {
+      "get": {
+        "summary": "List the shifts",
+        "tags": ["Catalog"],
+        "x-permission": "ppr.view",
+        "responses": {
+          "200": { "description": "{shifts: [...]}" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      },
+      "post": {
+        "summary": "Create a shift",
+        "description": "Through the setup page's rules and audit (inc/ppr_setup.php).",
+        "tags": ["Catalog"],
+        "x-permission": "ppr.config.edit",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["name", "startTime", "endTime"],
+                "properties": {
+                  "name": { "type": "string" },
+                  "code": { "type": "string" },
+                  "startTime": { "type": "string", "description": "HH:MM" },
+                  "endTime": { "type": "string", "description": "HH:MM; at or before startTime = crosses midnight" },
+                  "active": { "type": "boolean", "description": "false deactivates (the way out for a row in use)" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": { "description": "{id}" },
+          "400": {
+            "description": "name, startTime, endTime required",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "422": { "$ref": "#/components/responses/CatalogRule" }
+        }
+      },
+      "put": {
+        "summary": "Update a shift (id in the body)",
+        "description": "Only the fields sent change.",
+        "tags": ["Catalog"],
+        "x-permission": "ppr.config.edit",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                  "id": { "type": "string" },
+                  "name": { "type": "string" },
+                  "code": { "type": "string" },
+                  "startTime": { "type": "string", "description": "HH:MM" },
+                  "endTime": { "type": "string", "description": "HH:MM; at or before startTime = crosses midnight" },
+                  "active": { "type": "boolean", "description": "false deactivates (the way out for a row in use)" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Updated" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "422": { "$ref": "#/components/responses/CatalogRule" }
+        }
+      },
+      "patch": {
+        "summary": "Update a shift (id in the body)",
+        "tags": ["Catalog"],
+        "x-permission": "ppr.config.edit",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                  "id": { "type": "string" },
+                  "name": { "type": "string" },
+                  "code": { "type": "string" },
+                  "startTime": { "type": "string", "description": "HH:MM" },
+                  "endTime": { "type": "string", "description": "HH:MM; at or before startTime = crosses midnight" },
+                  "active": { "type": "boolean", "description": "false deactivates (the way out for a row in use)" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Updated" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "422": { "$ref": "#/components/responses/CatalogRule" }
+        }
+      },
+      "delete": {
+        "summary": "Delete a shift (body {id} or ?id=)",
+        "description": "A shift a record, a schedule row, a plan or a line state uses answers 409 and keeps its breaks; an unused shift is deleted with its breaks.",
+        "tags": ["Catalog"],
+        "x-permission": "ppr.config.edit",
+        "parameters": [{ "name": "id", "in": "query", "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "Deleted" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/CatalogInUse" }
+        }
+      }
+    },
+    "/shifts/{id}": {
+      "get": {
+        "summary": "One shift",
+        "tags": ["Catalog"],
+        "x-permission": "ppr.view",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" },
+            "description": "The id (GET also matches the code)"
+          }
+        ],
+        "responses": {
+          "200": { "description": "{shift: {...}}" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      },
+      "put": {
+        "summary": "Update a shift",
+        "tags": ["Catalog"],
+        "x-permission": "ppr.config.edit",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" },
+            "description": "The id (GET also matches the code)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": { "type": "string" },
+                  "code": { "type": "string" },
+                  "startTime": { "type": "string", "description": "HH:MM" },
+                  "endTime": { "type": "string", "description": "HH:MM; at or before startTime = crosses midnight" },
+                  "active": { "type": "boolean", "description": "false deactivates (the way out for a row in use)" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Updated" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "422": { "$ref": "#/components/responses/CatalogRule" }
+        }
+      },
+      "patch": {
+        "summary": "Update a shift",
+        "tags": ["Catalog"],
+        "x-permission": "ppr.config.edit",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" },
+            "description": "The id (GET also matches the code)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": { "type": "string" },
+                  "code": { "type": "string" },
+                  "startTime": { "type": "string", "description": "HH:MM" },
+                  "endTime": { "type": "string", "description": "HH:MM; at or before startTime = crosses midnight" },
+                  "active": { "type": "boolean", "description": "false deactivates (the way out for a row in use)" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Updated" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "422": { "$ref": "#/components/responses/CatalogRule" }
+        }
+      },
+      "delete": {
+        "summary": "Delete a shift",
+        "description": "A shift a record, a schedule row, a plan or a line state uses answers 409 and keeps its breaks; an unused shift is deleted with its breaks.",
+        "tags": ["Catalog"],
+        "x-permission": "ppr.config.edit",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" },
+            "description": "The id (GET also matches the code)"
+          }
+        ],
+        "responses": {
+          "200": { "description": "Deleted" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/CatalogInUse" }
+        }
+      }
+    },
+    "/downtime-codes": {
+      "get": {
+        "summary": "List the downtime reasons",
+        "tags": ["Catalog"],
+        "x-permission": "ppr.view",
+        "parameters": [{ "name": "all", "in": "query", "schema": { "type": "string" }, "description": "1: include inactive codes" }],
+        "responses": {
+          "200": { "description": "{codes: [...]}" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      },
+      "post": {
+        "summary": "Create a downtime reason",
+        "description": "Through the setup page's rules and audit (inc/ppr_setup.php).",
+        "tags": ["Catalog"],
+        "x-permission": "ppr.config.edit",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["code", "name"],
+                "properties": {
+                  "code": {
+                    "type": "string",
+                    "description": "1-32 letters, digits, dots, dashes or underscores, unique in the list"
+                  },
+                  "name": { "type": "string" },
+                  "sortOrder": { "type": "integer" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": { "description": "{id}" },
+          "400": {
+            "description": "code and name required; code already exists",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "422": { "$ref": "#/components/responses/CatalogRule" }
+        }
+      },
+      "put": {
+        "summary": "Update a downtime reason (id in the body)",
+        "description": "Only the fields sent change.",
+        "tags": ["Catalog"],
+        "x-permission": "ppr.config.edit",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                  "id": { "type": "string" },
+                  "code": {
+                    "type": "string",
+                    "description": "1-32 letters, digits, dots, dashes or underscores, unique in the list"
+                  },
+                  "name": { "type": "string" },
+                  "sortOrder": { "type": "integer" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Updated" },
+          "400": {
+            "description": "id required",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "422": { "$ref": "#/components/responses/CatalogRule" }
+        }
+      },
+      "patch": {
+        "summary": "Update a downtime reason (id in the body)",
+        "tags": ["Catalog"],
+        "x-permission": "ppr.config.edit",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                  "id": { "type": "string" },
+                  "code": {
+                    "type": "string",
+                    "description": "1-32 letters, digits, dots, dashes or underscores, unique in the list"
+                  },
+                  "name": { "type": "string" },
+                  "sortOrder": { "type": "integer" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Updated" },
+          "400": {
+            "description": "id required",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "422": { "$ref": "#/components/responses/CatalogRule" }
+        }
+      },
+      "delete": {
+        "summary": "Delete a downtime reason (body {id} or ?id=)",
+        "description": "A code a production record names (inside its hours) or a built-in code answers 409 and stays. Deleting a code that is not there answers 200.",
+        "tags": ["Catalog"],
+        "x-permission": "ppr.config.edit",
+        "parameters": [{ "name": "id", "in": "query", "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "Deleted (also when there is no such code)" },
+          "400": {
+            "description": "id required",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "409": { "$ref": "#/components/responses/CatalogInUse" }
+        }
+      }
+    },
+    "/downtime-codes/{id}": {
+      "get": {
+        "summary": "One downtime reason",
+        "tags": ["Catalog"],
+        "x-permission": "ppr.view",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" },
+            "description": "The id or the code"
+          }
+        ],
+        "responses": {
+          "200": { "description": "{code: {...}}" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      },
+      "put": {
+        "summary": "Update a downtime reason",
+        "tags": ["Catalog"],
+        "x-permission": "ppr.config.edit",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" },
+            "description": "The id or the code"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string",
+                    "description": "1-32 letters, digits, dots, dashes or underscores, unique in the list"
+                  },
+                  "name": { "type": "string" },
+                  "sortOrder": { "type": "integer" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Updated" },
+          "400": {
+            "description": "id required",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "422": { "$ref": "#/components/responses/CatalogRule" }
+        }
+      },
+      "patch": {
+        "summary": "Update a downtime reason",
+        "tags": ["Catalog"],
+        "x-permission": "ppr.config.edit",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" },
+            "description": "The id or the code"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string",
+                    "description": "1-32 letters, digits, dots, dashes or underscores, unique in the list"
+                  },
+                  "name": { "type": "string" },
+                  "sortOrder": { "type": "integer" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Updated" },
+          "400": {
+            "description": "id required",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "422": { "$ref": "#/components/responses/CatalogRule" }
+        }
+      },
+      "delete": {
+        "summary": "Delete a downtime reason",
+        "description": "A code a production record names (inside its hours) or a built-in code answers 409 and stays. Deleting a code that is not there answers 200.",
+        "tags": ["Catalog"],
+        "x-permission": "ppr.config.edit",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" },
+            "description": "The id or the code"
+          }
+        ],
+        "responses": {
+          "200": { "description": "Deleted (also when there is no such code)" },
+          "400": {
+            "description": "id required",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "409": { "$ref": "#/components/responses/CatalogInUse" }
+        }
+      }
+    },
+    "/breaks": {
+      "description": "Not readable here: GET answers 405 - the breaks come with GET /shifts (each shift's breaks[]). Every method needs ppr.config.edit; creates, edits and deletes are audited.",
+      "post": {
+        "summary": "Create a break",
+        "tags": ["Catalog"],
+        "x-permission": "ppr.config.edit",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["shiftId", "startTime", "endTime"],
+                "properties": {
+                  "shiftId": { "type": "string" },
+                  "name": { "type": "string" },
+                  "startTime": { "type": "string", "description": "HH:MM" },
+                  "endTime": { "type": "string", "description": "HH:MM" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": { "description": "{id}" },
+          "400": {
+            "description": "shiftId, startTime, endTime required",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "422": {
+            "description": "A rule of the shifts page: times HH:MM, the break inside its shift, no overlap with another break",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      },
+      "put": {
+        "summary": "Update a break (id in the body)",
+        "tags": ["Catalog"],
+        "x-permission": "ppr.config.edit",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                  "id": { "type": "string" },
+                  "shiftId": { "type": "string" },
+                  "name": { "type": "string" },
+                  "startTime": { "type": "string", "description": "HH:MM" },
+                  "endTime": { "type": "string", "description": "HH:MM" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Updated" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "422": {
+            "description": "A rule of the shifts page: times HH:MM, the break inside its shift, no overlap with another break",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      },
+      "patch": {
+        "summary": "Update a break (id in the body)",
+        "tags": ["Catalog"],
+        "x-permission": "ppr.config.edit",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                  "id": { "type": "string" },
+                  "shiftId": { "type": "string" },
+                  "name": { "type": "string" },
+                  "startTime": { "type": "string", "description": "HH:MM" },
+                  "endTime": { "type": "string", "description": "HH:MM" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Updated" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "422": {
+            "description": "A rule of the shifts page: times HH:MM, the break inside its shift, no overlap with another break",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete a break (body {id} or ?id=)",
+        "tags": ["Catalog"],
+        "x-permission": "ppr.config.edit",
+        "parameters": [{ "name": "id", "in": "query", "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "Deleted (also when there is no such break)" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "409": { "$ref": "#/components/responses/CatalogInUse" }
+        }
+      }
+    },
+    "/breaks/{id}": {
+      "description": "Not readable here: GET answers 405 - the breaks come with GET /shifts (each shift's breaks[]). Every method needs ppr.config.edit; creates, edits and deletes are audited.",
+      "put": {
+        "summary": "Update a break",
+        "tags": ["Catalog"],
+        "x-permission": "ppr.config.edit",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "shiftId": { "type": "string" },
+                  "name": { "type": "string" },
+                  "startTime": { "type": "string", "description": "HH:MM" },
+                  "endTime": { "type": "string", "description": "HH:MM" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Updated" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "422": {
+            "description": "A rule of the shifts page: times HH:MM, the break inside its shift, no overlap with another break",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      },
+      "patch": {
+        "summary": "Update a break",
+        "tags": ["Catalog"],
+        "x-permission": "ppr.config.edit",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "shiftId": { "type": "string" },
+                  "name": { "type": "string" },
+                  "startTime": { "type": "string", "description": "HH:MM" },
+                  "endTime": { "type": "string", "description": "HH:MM" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Updated" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "422": {
+            "description": "A rule of the shifts page: times HH:MM, the break inside its shift, no overlap with another break",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete a break",
+        "tags": ["Catalog"],
+        "x-permission": "ppr.config.edit",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "Deleted (also when there is no such break)" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "409": { "$ref": "#/components/responses/CatalogInUse" }
+        }
+      }
+    },
+    "/users": {
+      "get": {
+        "summary": "Withdrawn: people are managed in People & Competence (/_pcm/)",
+        "tags": ["Admin"],
+        "x-permission": "none - withdrawn (410 to every caller)",
+        "deprecated": true,
+        "responses": { "410": { "$ref": "#/components/responses/UsersGone" } }
+      },
+      "post": {
+        "summary": "Withdrawn: people are managed in People & Competence (/_pcm/)",
+        "tags": ["Admin"],
+        "x-permission": "none - withdrawn (410 to every caller)",
+        "deprecated": true,
+        "responses": { "410": { "$ref": "#/components/responses/UsersGone" } }
+      },
+      "put": {
+        "summary": "Withdrawn: people are managed in People & Competence (/_pcm/)",
+        "tags": ["Admin"],
+        "x-permission": "none - withdrawn (410 to every caller)",
+        "deprecated": true,
+        "responses": { "410": { "$ref": "#/components/responses/UsersGone" } }
+      },
+      "patch": {
+        "summary": "Withdrawn: people are managed in People & Competence (/_pcm/)",
+        "tags": ["Admin"],
+        "x-permission": "none - withdrawn (410 to every caller)",
+        "deprecated": true,
+        "responses": { "410": { "$ref": "#/components/responses/UsersGone" } }
+      },
+      "delete": {
+        "summary": "Withdrawn: people are managed in People & Competence (/_pcm/)",
+        "tags": ["Admin"],
+        "x-permission": "none - withdrawn (410 to every caller)",
+        "deprecated": true,
+        "responses": { "410": { "$ref": "#/components/responses/UsersGone" } }
+      }
+    },
+    "/users/{id}": {
+      "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+      "get": {
+        "summary": "Withdrawn: people are managed in People & Competence (/_pcm/)",
+        "tags": ["Admin"],
+        "x-permission": "none - withdrawn (410 to every caller)",
+        "deprecated": true,
+        "responses": { "410": { "$ref": "#/components/responses/UsersGone" } }
+      },
+      "put": {
+        "summary": "Withdrawn: people are managed in People & Competence (/_pcm/)",
+        "tags": ["Admin"],
+        "x-permission": "none - withdrawn (410 to every caller)",
+        "deprecated": true,
+        "responses": { "410": { "$ref": "#/components/responses/UsersGone" } }
+      },
+      "patch": {
+        "summary": "Withdrawn: people are managed in People & Competence (/_pcm/)",
+        "tags": ["Admin"],
+        "x-permission": "none - withdrawn (410 to every caller)",
+        "deprecated": true,
+        "responses": { "410": { "$ref": "#/components/responses/UsersGone" } }
+      },
+      "delete": {
+        "summary": "Withdrawn: people are managed in People & Competence (/_pcm/)",
+        "tags": ["Admin"],
+        "x-permission": "none - withdrawn (410 to every caller)",
+        "deprecated": true,
+        "responses": { "410": { "$ref": "#/components/responses/UsersGone" } }
+      }
+    },
+    "/audit": {
+      "get": {
+        "summary": "Event history, newest first",
+        "tags": ["Admin"],
+        "x-permission": "ppr.audit.view",
+        "parameters": [
+          { "name": "user", "in": "query", "schema": { "type": "string" }, "description": "Username" },
+          { "name": "from", "in": "query", "schema": { "type": "string" }, "description": "Y-m-d" },
+          { "name": "to", "in": "query", "schema": { "type": "string" }, "description": "Y-m-d" },
+          { "name": "q", "in": "query", "schema": { "type": "string" } },
+          { "name": "limit", "in": "query", "schema": { "type": "integer" }, "description": "1..500 (200)" }
+        ],
+        "responses": {
+          "200": {
+            "description": "{events: [{id, createdAt, username, displayName, action, entityType, entityId, entityLabel, summary, meta}]}"
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      },
+      "post": {
+        "summary": "Not supported: the event history is written by the server",
+        "tags": ["Admin"],
+        "x-permission": "ppr.audit.view",
+        "responses": {
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "405": { "$ref": "#/components/responses/NotAllowed" }
+        }
+      },
+      "put": {
+        "summary": "Not supported",
+        "tags": ["Admin"],
+        "x-permission": "ppr.audit.view",
+        "responses": {
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "405": { "$ref": "#/components/responses/NotAllowed" }
+        }
+      },
+      "patch": {
+        "summary": "Not supported",
+        "tags": ["Admin"],
+        "x-permission": "ppr.audit.view",
+        "responses": {
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "405": { "$ref": "#/components/responses/NotAllowed" }
+        }
+      },
+      "delete": {
+        "summary": "Not supported",
+        "tags": ["Admin"],
+        "x-permission": "ppr.audit.view",
+        "responses": {
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "405": { "$ref": "#/components/responses/NotAllowed" }
+        }
+      }
+    },
+    "/audit/{id}": {
+      "get": {
+        "summary": "One event",
+        "tags": ["Admin"],
+        "x-permission": "ppr.audit.view",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" },
+            "description": "The event id"
+          }
+        ],
+        "responses": {
+          "200": { "description": "{event}" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      },
+      "put": {
+        "summary": "Not supported",
+        "tags": ["Admin"],
+        "x-permission": "ppr.audit.view",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" },
+            "description": "The event id"
+          }
+        ],
+        "responses": {
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "405": { "$ref": "#/components/responses/NotAllowed" }
+        }
+      },
+      "patch": {
+        "summary": "Not supported",
+        "tags": ["Admin"],
+        "x-permission": "ppr.audit.view",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" },
+            "description": "The event id"
+          }
+        ],
+        "responses": {
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "405": { "$ref": "#/components/responses/NotAllowed" }
+        }
+      },
+      "delete": {
+        "summary": "Not supported",
+        "tags": ["Admin"],
+        "x-permission": "ppr.audit.view",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" },
+            "description": "The event id"
+          }
+        ],
+        "responses": {
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "405": { "$ref": "#/components/responses/NotAllowed" }
+        }
+      }
+    },
+    "/config": {
+      "get": {
+        "summary": "Module settings",
+        "tags": ["Admin"],
+        "x-permission": "ppr.view",
+        "responses": {
+          "200": { "description": "{basePublicUrl, retentionDays, targetBandPct, maxLogHours}" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      },
+      "post": {
+        "summary": "Change module settings (alias)",
+        "tags": ["Admin"],
+        "x-permission": "ppr.settings",
+        "requestBody": { "$ref": "#/components/requestBodies/SettingsChange" },
+        "responses": {
+          "200": { "description": "The settings after the change (audited)" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "422": {
+            "description": "Public URL must be an http:// or https:// address",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      },
+      "put": {
+        "summary": "Change module settings",
+        "tags": ["Admin"],
+        "x-permission": "ppr.settings",
+        "requestBody": { "$ref": "#/components/requestBodies/SettingsChange" },
+        "responses": {
+          "200": { "description": "The settings after the change (audited)" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "422": {
+            "description": "Public URL must be an http:// or https:// address",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      },
+      "patch": {
+        "summary": "Change module settings",
+        "tags": ["Admin"],
+        "x-permission": "ppr.settings",
+        "requestBody": { "$ref": "#/components/requestBodies/SettingsChange" },
+        "responses": {
+          "200": { "description": "The settings after the change (audited)" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "422": {
+            "description": "Public URL must be an http:// or https:// address",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Not supported",
+        "tags": ["Admin"],
+        "x-permission": "none - not supported",
+        "responses": {
+          "405": {
+            "description": "Method not allowed (to every caller)",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/config/{id}": {
+      "get": {
+        "summary": "Module settings, as {config}",
+        "tags": ["Admin"],
+        "x-permission": "ppr.view",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" },
+            "description": "Any value: there is one settings object"
+          }
+        ],
+        "responses": {
+          "200": { "description": "{config: {basePublicUrl, retentionDays, targetBandPct, maxLogHours}}" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      },
+      "put": {
+        "summary": "Change module settings (the id is ignored)",
+        "tags": ["Admin"],
+        "x-permission": "ppr.settings",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" },
+            "description": "Any value: there is one settings object"
+          }
+        ],
+        "requestBody": { "$ref": "#/components/requestBodies/SettingsChange" },
+        "responses": {
+          "200": { "description": "The settings after the change (audited)" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "422": {
+            "description": "Public URL must be an http:// or https:// address",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      },
+      "patch": {
+        "summary": "Change module settings (the id is ignored)",
+        "tags": ["Admin"],
+        "x-permission": "ppr.settings",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" },
+            "description": "Any value: there is one settings object"
+          }
+        ],
+        "requestBody": { "$ref": "#/components/requestBodies/SettingsChange" },
+        "responses": {
+          "200": { "description": "The settings after the change (audited)" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "422": {
+            "description": "Public URL must be an http:// or https:// address",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Not supported",
+        "tags": ["Admin"],
+        "x-permission": "none - not supported",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" },
+            "description": "Any value: there is one settings object"
+          }
+        ],
+        "responses": {
+          "405": {
+            "description": "Method not allowed (to every caller)",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/logs": {
+      "get": {
+        "summary": "WorkBlocks: the list, the open ones, exceptions, a start suggestion or the shift countdown",
+        "description": "A caller restricted to some projects sees only their WorkBlocks. For a running block, uph, band, netSeconds, grossSeconds, breakSeconds and cycleSeconds cover only the hours that have begun and are filled in, the hour in progress up to now (the hours of its running OEE); uph is null while none counts. Closed blocks keep what closing stored.",
+        "tags": ["WorkBlocks"],
+        "x-permission": "ppr.view (exceptions: ppr.supervise; for=report: ppr.reports)",
+        "parameters": [
+          { "name": "businessDate", "in": "query", "schema": { "type": "string", "format": "date" } },
+          { "name": "shiftId", "in": "query", "schema": { "type": "string" } },
+          { "name": "lineId", "in": "query", "schema": { "type": "string" } },
+          { "name": "status", "in": "query", "schema": { "type": "string", "enum": ["open", "closed"] } },
+          { "name": "open", "in": "query", "schema": { "type": "integer" }, "description": "1: only open blocks" },
+          { "name": "limit", "in": "query", "schema": { "type": "integer" }, "description": "1..500 (100)" },
+          {
+            "name": "exceptions",
+            "in": "query",
+            "schema": { "type": "integer" },
+            "description": "1: the blocks set aside as exceptions (with id=: one)"
+          },
+          {
+            "name": "for",
+            "in": "query",
+            "schema": { "type": "string" },
+            "description": "report: exceptions as report rows"
+          },
+          { "name": "withSnapshot", "in": "query", "schema": { "type": "integer" } },
+          { "name": "id", "in": "query", "schema": { "type": "string" }, "description": "One exception" },
+          {
+            "name": "suggestStart",
+            "in": "query",
+            "schema": { "type": "integer" },
+            "description": "1: the suggested start for lineId + shiftId"
+          },
+          {
+            "name": "shiftCountdown",
+            "in": "query",
+            "schema": { "type": "integer" },
+            "description": "1: the countdown of shiftId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{logs: [...], targetBandPct, +countdown} | {exceptions[]} | {exception, log} | {suggestedStartAt, +countdown}"
+          },
+          "400": {
+            "description": "lineId and shiftId required (suggestStart)",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": {
+            "description": "Exception not found",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      },
+      "post": {
+        "summary": "Open a WorkBlock on a line for a date and shift",
+        "tags": ["WorkBlocks"],
+        "x-permission": "ppr.execute, in a project and on a line the caller may use",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["lineId", "projectId", "productId", "shiftId"],
+                "properties": {
+                  "lineId": { "type": "string" },
+                  "projectId": { "type": "string" },
+                  "productId": { "type": "string" },
+                  "shiftId": { "type": "string" },
+                  "businessDate": { "type": "string", "description": "Y-m-d (today)", "format": "date" },
+                  "startAt": { "type": "string", "description": "Default: the suggested start of the shift" },
+                  "endAt": { "type": "string" },
+                  "remarks": { "type": "string" },
+                  "quantity": { "type": "number" },
+                  "items": { "type": "array", "items": { "type": "object" } },
+                  "overtimeHours": { "type": "integer", "description": "0..16" },
+                  "planQuantity": { "type": "number" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "{log}: the hour grid seeded from the shift; the line is switched on for the shift with it. Audited; announced as workblock.opened."
+          },
+          "400": {
+            "description": "lineId, projectId, productId, shiftId required; Finished at must be after Start from",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": {
+            "description": "Missing ppr.execute; a project or line the caller may not use; the line is locked to another project; the product is not in the project",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "404": {
+            "description": "Line, product or shift not found",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "409": {
+            "description": "This line already has an open WorkBlock for the date and shift - the caller's own included. {logId, openedByName, projectId}",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/logs/{id}": {
+      "get": {
+        "summary": "One WorkBlock (enriched)",
+        "tags": ["WorkBlocks"],
+        "x-permission": "ppr.view, in a project the caller may use",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" },
+            "description": "The WorkBlock id"
+          }
+        ],
+        "responses": {
+          "200": { "description": "{log}" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": {
+            "description": "Missing ppr.view, or not allowed for this project",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "404": {
+            "description": "WorkBlock not found",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      },
+      "patch": {
+        "summary": "Change a WorkBlock (action defaults to update)",
+        "tags": ["WorkBlocks"],
+        "x-permission": "ppr.execute; another person's block ppr.blocks.others; void of a closed block and exceptions ppr.supervise",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" },
+            "description": "The WorkBlock id"
+          }
+        ],
+        "requestBody": { "$ref": "#/components/requestBodies/WorkBlockChange" },
+        "responses": {
+          "200": {
+            "description": "update / addOvertime: {log, behindHours} (announced as workblock.updated when an entry changed); close: {log} (workblock.closed); void: {message} (workblock.voided); archiveException: {message, exceptionId} (workblock.voided); archiveExceptionMany: {message, archivedCount, archived}; purgeException: {message, attachmentsRemoved} - the exception and the attachments that belonged only to it, rows and files, audited"
+          },
+          "400": {
+            "description": "Cannot modify a voided WorkBlock; closed WorkBlocks cannot be edited; Unknown action; quantity cannot be negative; each scrap unit needs its own category and issue; Finished at must be after Start from",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": {
+            "description": "Missing ppr.execute; another person's block without ppr.blocks.others (or ppr.supervise); a project or line the caller may not use; voiding a CLOSED block, setting aside or purging an exception without ppr.supervise",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "404": {
+            "description": "Log, line, product, shift or exception not found",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "409": {
+            "description": "void: the WorkBlock is already voided",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "422": {
+            "description": "Values for an hour that has not started yet, without ppr.supervise: nothing is written; {hourStart, hourEnd}",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      },
+      "put": {
+        "summary": "Change a WorkBlock (alias of PATCH)",
+        "tags": ["WorkBlocks"],
+        "x-permission": "ppr.execute; another person's block ppr.blocks.others; void of a closed block and exceptions ppr.supervise",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" },
+            "description": "The WorkBlock id"
+          }
+        ],
+        "requestBody": { "$ref": "#/components/requestBodies/WorkBlockChange" },
+        "responses": {
+          "200": {
+            "description": "update / addOvertime: {log, behindHours} (announced as workblock.updated when an entry changed); close: {log} (workblock.closed); void: {message} (workblock.voided); archiveException: {message, exceptionId} (workblock.voided); archiveExceptionMany: {message, archivedCount, archived}; purgeException: {message, attachmentsRemoved} - the exception and the attachments that belonged only to it, rows and files, audited"
+          },
+          "400": {
+            "description": "Cannot modify a voided WorkBlock; closed WorkBlocks cannot be edited; Unknown action; quantity cannot be negative; each scrap unit needs its own category and issue; Finished at must be after Start from",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": {
+            "description": "Missing ppr.execute; another person's block without ppr.blocks.others (or ppr.supervise); a project or line the caller may not use; voiding a CLOSED block, setting aside or purging an exception without ppr.supervise",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "404": {
+            "description": "Log, line, product, shift or exception not found",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "409": {
+            "description": "void: the WorkBlock is already voided",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "422": {
+            "description": "Values for an hour that has not started yet, without ppr.supervise: nothing is written; {hourStart, hourEnd}",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Void a WorkBlock (soft)",
+        "description": "reason (or voidReason) from the body; without one the reason stored is \"voided via REST\".",
+        "tags": ["WorkBlocks"],
+        "x-permission": "ppr.execute; another person's block ppr.blocks.others; a closed block ppr.supervise",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" },
+            "description": "The WorkBlock id"
+          }
+        ],
+        "responses": {
+          "200": { "description": "{message: \"Voided\"}; announced as workblock.voided" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": {
+            "description": "Missing ppr.execute; another person's block without ppr.blocks.others (or ppr.supervise); a project or line the caller may not use; voiding a CLOSED block, setting aside or purging an exception without ppr.supervise",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "404": {
+            "description": "Log not found",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "409": {
+            "description": "The WorkBlock is already voided",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/logs/{id}/actions/{action}": {
+      "post": {
+        "summary": "A WorkBlock action: update | close | void | overtime | delete (set aside as exception)",
+        "description": "The action is lower-cased: overtime adds one overtime hour (at most 16); delete sets the block aside as an exception. archiveExceptionMany and purgeException go through PATCH /logs/{id} with the action in the body.",
+        "tags": ["WorkBlocks"],
+        "x-permission": "ppr.execute; another person's block ppr.blocks.others; void of a closed block and delete ppr.supervise",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } },
+          {
+            "name": "action",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "enum": ["update", "close", "void", "overtime", "delete"] }
+          }
+        ],
+        "requestBody": { "$ref": "#/components/requestBodies/WorkBlockChange" },
+        "responses": {
+          "200": {
+            "description": "update / addOvertime: {log, behindHours} (announced as workblock.updated when an entry changed); close: {log} (workblock.closed); void: {message} (workblock.voided); archiveException: {message, exceptionId} (workblock.voided); archiveExceptionMany: {message, archivedCount, archived}; purgeException: {message, attachmentsRemoved} - the exception and the attachments that belonged only to it, rows and files, audited"
+          },
+          "400": {
+            "description": "Cannot modify a voided WorkBlock; closed WorkBlocks cannot be edited; Unknown action; quantity cannot be negative; each scrap unit needs its own category and issue; Finished at must be after Start from",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": {
+            "description": "Missing ppr.execute; another person's block without ppr.blocks.others (or ppr.supervise); a project or line the caller may not use; voiding a CLOSED block, setting aside or purging an exception without ppr.supervise",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "404": {
+            "description": "Log, line, product, shift or exception not found",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "409": {
+            "description": "void: the WorkBlock is already voided",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "422": {
+            "description": "Values for an hour that has not started yet, without ppr.supervise: nothing is written; {hourStart, hourEnd}",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/reports": {
+      "post": {
+        "summary": "Generate the HTML shift report (action defaults to generate)",
+        "tags": ["Reports"],
+        "x-permission": "ppr.reports (delete: also ppr.data)",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "action": { "type": "string", "description": "generate (default) | list | delete | export" },
+                  "businessDate": { "type": "string", "format": "date" },
+                  "shiftId": { "type": "string" },
+                  "lineId": { "type": "string" },
+                  "logIds": { "type": "array", "items": { "type": "string" } },
+                  "exceptionIds": { "type": "array", "items": { "type": "string" } },
+                  "includeExceptions": { "type": "boolean" },
+                  "format": { "type": "string", "description": "export: csv | xlsx" },
+                  "files": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "delete: the archived reports (needs ppr.data)"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "generate: {fileName, filePath, url, businessDate, shiftName, summary, byLine, retrofill}; list: {files, dir}; delete: {message}"
+          },
+          "400": {
+            "description": "A field missing or malformed",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      }
+    },
+    "/reports/generate": {
+      "post": {
+        "summary": "Generate the HTML shift report",
+        "tags": ["Reports"],
+        "x-permission": "ppr.reports",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "action": { "type": "string", "description": "generate (default) | list | delete | export" },
+                  "businessDate": { "type": "string", "format": "date" },
+                  "shiftId": { "type": "string" },
+                  "lineId": { "type": "string" },
+                  "logIds": { "type": "array", "items": { "type": "string" } },
+                  "exceptionIds": { "type": "array", "items": { "type": "string" } },
+                  "includeExceptions": { "type": "boolean" },
+                  "format": { "type": "string", "description": "export: csv | xlsx" },
+                  "files": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "delete: the archived reports (needs ppr.data)"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "generate: {fileName, filePath, url, businessDate, shiftName, summary, byLine, retrofill}; list: {files, dir}; delete: {message}"
+          },
+          "400": {
+            "description": "A field missing or malformed",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      }
+    },
+    "/reports/export": {
+      "post": {
+        "summary": "Export CSV or Excel",
+        "tags": ["Reports"],
+        "x-permission": "ppr.reports",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "action": { "type": "string", "description": "generate (default) | list | delete | export" },
+                  "businessDate": { "type": "string", "format": "date" },
+                  "shiftId": { "type": "string" },
+                  "lineId": { "type": "string" },
+                  "logIds": { "type": "array", "items": { "type": "string" } },
+                  "exceptionIds": { "type": "array", "items": { "type": "string" } },
+                  "includeExceptions": { "type": "boolean" },
+                  "format": { "type": "string", "description": "export: csv | xlsx" },
+                  "files": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "delete: the archived reports (needs ppr.data)"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "The file (Content-Disposition: attachment)" },
+          "400": {
+            "description": "A field missing or malformed",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      }
+    },
+    "/analytics/{view}": {
+      "get": {
+        "summary": "Analytics: dashboard | trends | compare | handoff",
+        "tags": ["Analytics"],
+        "x-permission": "ppr.view (the dashboard is the floor board: every open block; the other views follow the caller's projects)",
+        "parameters": [
+          { "name": "view", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "businessDate", "in": "query", "schema": { "type": "string" } },
+          { "name": "shiftId", "in": "query", "schema": { "type": "string" } },
+          { "name": "days", "in": "query", "schema": { "type": "integer" } }
+        ],
+        "responses": {
+          "200": { "description": "The view's figures" },
+          "400": {
+            "description": "Unknown view",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      }
+    },
+    "/analytics": {
+      "get": {
+        "summary": "Analytics (view query parameter, default dashboard)",
+        "tags": ["Analytics"],
+        "x-permission": "ppr.view",
+        "parameters": [
+          {
+            "name": "view",
+            "in": "query",
+            "schema": { "type": "string", "enum": ["dashboard", "trends", "compare", "handoff"] }
+          },
+          { "name": "businessDate", "in": "query", "schema": { "type": "string" } },
+          { "name": "shiftId", "in": "query", "schema": { "type": "string" } },
+          { "name": "days", "in": "query", "schema": { "type": "integer" } }
+        ],
+        "responses": {
+          "200": { "description": "The view's figures" },
+          "400": {
+            "description": "Unknown view",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      }
+    },
+    "/backup": {
+      "get": {
+        "summary": "Download a full backup",
+        "tags": ["Admin"],
+        "x-permission": "ppr.data (a person's token)",
+        "responses": {
+          "200": {
+            "description": "The full backup JSON as a download; a copy is also kept on the server under ppr-exports/backups/"
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": {
+            "description": "Backing up or restoring PPR data needs ppr.data",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      },
+      "post": {
+        "summary": "Download a full backup (alias)",
+        "tags": ["Admin"],
+        "x-permission": "ppr.data (a person's token)",
+        "responses": {
+          "200": {
+            "description": "The full backup JSON as a download; a copy is also kept on the server under ppr-exports/backups/"
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": {
+            "description": "Backing up or restoring PPR data needs ppr.data",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/backup/export": {
+      "get": {
+        "summary": "Download a full backup",
+        "tags": ["Admin"],
+        "x-permission": "ppr.data (a person's token)",
+        "responses": {
+          "200": {
+            "description": "The full backup JSON as a download; a copy is also kept on the server under ppr-exports/backups/"
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": {
+            "description": "Backing up or restoring PPR data needs ppr.data",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      },
+      "post": {
+        "summary": "Download a full backup (alias)",
+        "tags": ["Admin"],
+        "x-permission": "ppr.data (a person's token)",
+        "responses": {
+          "200": {
+            "description": "The full backup JSON as a download; a copy is also kept on the server under ppr-exports/backups/"
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": {
+            "description": "Backing up or restoring PPR data needs ppr.data",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/backup/restore": {
+      "post": {
+        "summary": "Replace all PPR data with a backup",
+        "tags": ["Admin"],
+        "x-permission": "ppr.data (a person's token)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["password", "confirm"],
+                "properties": {
+                  "password": { "type": "string", "description": "Your own password" },
+                  "confirm": { "type": "string", "description": "RESTORE BACKUP" },
+                  "backup": { "type": "object" },
+                  "backupJson": { "type": "string", "description": "The backup as text" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Restored" },
+          "400": {
+            "description": "Type the confirmation phrase exactly: RESTORE BACKUP; backup or backupJson required; password missing; an unreadable backup",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": {
+            "description": "Missing ppr.data, or the password is incorrect",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/flush": {
+      "post": {
+        "summary": "Delete PPR data, as the Data page",
+        "tags": ["Admin"],
+        "x-permission": "ppr.data (a person's token)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["scope", "confirm", "password"],
+                "properties": {
+                  "scope": { "type": "string", "enum": ["records", "hierarchy", "all"] },
+                  "confirm": { "type": "string", "description": "FLUSH RECORDS | FLUSH HIERARCHY | FLUSH ALL" },
+                  "password": { "type": "string", "description": "Your own password" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Flushed. Accounts, roles and settings are never deleted." },
+          "400": {
+            "description": "Invalid scope; the phrase is not exact; password missing",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": {
+            "description": "Missing ppr.data, or the password is incorrect (throttled)",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/ppcl-sync": {
+      "get": {
+        "summary": "Preview the PPCL projects and products sync",
+        "tags": ["Admin"],
+        "x-permission": "ppr.config.view",
+        "responses": {
+          "200": { "description": "{ppcl: {available, projects, products}, ppr: {projects, products, fromPpcl}}" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      },
+      "post": {
+        "summary": "Copy the PPCL projects and products into PPR ({action: \"sync\"})",
+        "tags": ["Admin"],
+        "x-permission": "ppr.config.edit",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": { "type": "object", "properties": { "action": { "type": "string", "description": "sync" } } }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "{message, stats} (audited)" },
+          "400": {
+            "description": "Unknown action; the sync's own refusal",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      }
+    },
+    "/cmms-line-sync": {
+      "get": {
+        "summary": "Preview the CMMS production lines sync",
+        "tags": ["Admin"],
+        "x-permission": "ppr.config.view",
+        "responses": {
+          "200": { "description": "{cmms: {available, lines, active}, ppr: {lines, fromCmms}}" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      },
+      "post": {
+        "summary": "Copy the CMMS production lines into PPR ({action: \"sync\"})",
+        "tags": ["Admin"],
+        "x-permission": "ppr.config.edit",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": { "type": "object", "properties": { "action": { "type": "string", "description": "sync" } } }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "{message, stats} (audited)" },
+          "400": {
+            "description": "Unknown action; the sync's own refusal",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      }
+    },
+    "/shift-lines": {
+      "get": {
+        "summary": "Which lines are on for a date and shift (a missing row is off)",
+        "tags": ["WorkBlocks"],
+        "x-permission": "ppr.view",
+        "parameters": [
+          { "name": "businessDate", "in": "query", "schema": { "type": "string" }, "description": "Y-m-d (today)" },
+          { "name": "shiftId", "in": "query", "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "{businessDate, shiftId, enabledLineIds, disabledLineIds}" },
+          "400": {
+            "description": "shiftId required; Invalid businessDate",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      },
+      "post": {
+        "summary": "Switch lines on or off for a date and shift",
+        "description": "The one rule set the planner (/_ppr/schedule.php) switches lines with too.",
+        "tags": ["WorkBlocks"],
+        "x-permission": "ppr.execute, ppr.planning or ppr.supervise; every line one the caller may use",
+        "requestBody": { "$ref": "#/components/requestBodies/ShiftLinesSwitch" },
+        "responses": {
+          "200": {
+            "description": "{message, businessDate, shiftId, enabledLineIds, disabledLineIds, archivedCount: 0, archived: [], skippedLineIds}. A line with a WorkBlock on that date and shift (open or closed) is not switched off: it is listed in skippedLineIds. Audited (shift_line.on / shift_line.off)."
+          },
+          "400": {
+            "description": "businessDate and shiftId required; Invalid businessDate; lineId or lineIds required",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": {
+            "description": "Neither ppr.execute, ppr.planning nor ppr.supervise; a line the caller may not use",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "404": {
+            "description": "Shift or line not found",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      },
+      "put": {
+        "summary": "Switch lines on or off (alias)",
+        "tags": ["WorkBlocks"],
+        "x-permission": "ppr.execute, ppr.planning or ppr.supervise; every line one the caller may use",
+        "requestBody": { "$ref": "#/components/requestBodies/ShiftLinesSwitch" },
+        "responses": {
+          "200": {
+            "description": "{message, businessDate, shiftId, enabledLineIds, disabledLineIds, archivedCount: 0, archived: [], skippedLineIds}. A line with a WorkBlock on that date and shift (open or closed) is not switched off: it is listed in skippedLineIds. Audited (shift_line.on / shift_line.off)."
+          },
+          "400": {
+            "description": "businessDate and shiftId required; Invalid businessDate; lineId or lineIds required",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": {
+            "description": "Neither ppr.execute, ppr.planning nor ppr.supervise; a line the caller may not use",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "404": {
+            "description": "Shift or line not found",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      },
+      "patch": {
+        "summary": "Switch lines on or off (alias)",
+        "tags": ["WorkBlocks"],
+        "x-permission": "ppr.execute, ppr.planning or ppr.supervise; every line one the caller may use",
+        "requestBody": { "$ref": "#/components/requestBodies/ShiftLinesSwitch" },
+        "responses": {
+          "200": {
+            "description": "{message, businessDate, shiftId, enabledLineIds, disabledLineIds, archivedCount: 0, archived: [], skippedLineIds}. A line with a WorkBlock on that date and shift (open or closed) is not switched off: it is listed in skippedLineIds. Audited (shift_line.on / shift_line.off)."
+          },
+          "400": {
+            "description": "businessDate and shiftId required; Invalid businessDate; lineId or lineIds required",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": {
+            "description": "Neither ppr.execute, ppr.planning nor ppr.supervise; a line the caller may not use",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "404": {
+            "description": "Shift or line not found",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    }
+  }
+}

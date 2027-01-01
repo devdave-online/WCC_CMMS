@@ -14,22 +14,13 @@ import kotlin.math.sin
 
 @Composable
 fun WccWaveBackground(isDark: Boolean) {
-    var time by remember { mutableFloatStateOf(0f) }
-    
-    LaunchedEffect(Unit) {
-        var lastFrameTime = withFrameNanos { it }
-        while (true) {
-            withFrameNanos { frameTime ->
-                val delta = (frameTime - lastFrameTime) / 1_000_000_000f
-                time += delta
-                lastFrameTime = frameTime
-            }
-        }
-    }
+    // CA-57: the app's motion clock - full speed while touched, half rate when idle, eased still at the stop
+    val motion = com.example.wcc_companion_app.ui.perf.LocalMotion.current
 
     // Cache colors outside Canvas to avoid recomposition overhead
-    val bgColorTop = if (isDark) Color(0xFF0A0F1D) else Color(0xFFE2E8F0)
-    val bgColorBottom = if (isDark) Color(0xFF1E293B) else Color(0xFFCBD5E1)
+    // CA-27 "Brighter" light mode (dark unchanged)
+    val bgColorTop = com.example.wcc_companion_app.ui.theme.WccCanvas.top(isDark)
+    val bgColorBottom = com.example.wcc_companion_app.ui.theme.WccCanvas.bottom(isDark)
     val primary = MaterialTheme.colorScheme.primary
     val ribbon1 = primary.copy(alpha = 0.22f)
     val ribbon2 = primary.copy(alpha = 0.13f)
@@ -57,6 +48,7 @@ fun WccWaveBackground(isDark: Boolean) {
         // Background gradient
         drawRect(brush = Brush.verticalGradient(listOf(bgColorTop, bgColorBottom)))
         
+        val time = motion.seconds   // read while drawing: the clock redraws, nothing recomposes
         val h = size.height
         val w = size.width
         val steps = 40 // Reduced from 50 — imperceptible quality loss at 14-22px stroke widths

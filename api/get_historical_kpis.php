@@ -1,4 +1,6 @@
 <?php
+
+require_once __DIR__ . '/../inc/i18n.php';   /* __() / __e() below - loaded here, not assumed */
 header('Content-Type: application/json');
 require_once __DIR__ . '/../inc/session.php';      // hardened session bootstrap
 require_once __DIR__ . '/../inc/api_guard.php';
@@ -20,37 +22,21 @@ try {
     $target_mttr = (float)($settings['target_mttr'] ?? 120);
     $target_mtbf = (float)($settings['target_mtbf'] ?? 48);
     $target_calc_mode = $settings['target_calc_mode'] ?? 'static';
-    $holidays = json_decode($settings['plant_holidays'] ?? '[]', true) ?? [];
 
-    $SHIFT_START = '06:00:00';
-    $SHIFT_END   = '22:00:00';
-    $WORKING_DAYS = [1, 2, 3, 4, 5];
-    $SHIFT_HOURS = 16;
-    $calendar = new ShiftCalendar($SHIFT_START, $SHIFT_END, $WORKING_DAYS, $holidays);
-
-    // Fixed fleet for the reliability rollup (fleet-wide, like the dashboard).
-    $allEquipIds = $pdo->query("SELECT equip_id FROM equipment")->fetchAll(PDO::FETCH_COLUMN);
-
-    $countWorkingDays = function (string $s, string $e) use ($WORKING_DAYS): int {
-        $c = 0; $d = strtotime($s); $t = strtotime($e);
-        while ($d !== false && $d <= $t) {
-            if (in_array((int)date('N', $d), $WORKING_DAYS, true)) $c++;
-            $d = strtotime('+1 day', $d);
-        }
-        return $c;
-    };
-
-    // Plant reliability rollup for a set of per-asset {windows,failures} buckets.
-    $rollup = function (array $buckets, int $schedPerAsset) use ($calendar, $allEquipIds): array {
-        $rows = [];
-        foreach ($buckets as $eid => $b) {
-            $rows[$eid] = wcc_kpi_asset_reliability($b['windows'], $schedPerAsset, $b['failures'], $calendar);
-        }
-        foreach ($allEquipIds as $eid) {
-            if (!isset($rows[$eid])) $rows[$eid] = wcc_kpi_asset_reliability([], $schedPerAsset, 0, $calendar);
-        }
-        return wcc_kpi_plant_rollup($rows);
-    };
+    /* Every month and week is the engine's own window summary (2026-10-29). This file used to compute them itself:
+       every timed closed ticket counted as a failure whatever its event class, the downtime window ran from the report
+       to the latest end of ANY entry (late holds and work after the close included), closed_at was never read so
+       nothing was cut at the close, and the calendar was a copy of the plant's - so a month's trend MTBF was not the
+       Plant MTBF Analytics shows for the same month, and the rolling targets inherited it. _audit/verify_kpi_trend.php
+       holds the two equal. */
+    $pc = wcc_kpi_plant_calendar($pdo);
+    $failureClasses = wcc_kpi_failure_classes($pdo);
+    $statusRows = wcc_kpi_status_rows($pdo);   /* the machines' history, once for all eighty windows */
+    $summary = static fn(string $from, string $to): array =>
+        wcc_kpi_window_summary($pdo, $from, $to, $pc['cal'], $pc['shift_hours'], $pc['working_days'], $failureClasses, null, $statusRows);
+    /* minutes to hours; a window with no failure has no mean time BETWEEN failures - null, so Chart.js draws a gap */
+    $hours = static fn(?int $mins): ?float => $mins === null ? null : round($mins / 60, 1);
+    $weeksOf = $pdo->prepare("SELECT DISTINCT report_date FROM active_tickets WHERE status = 'CLOSED' AND report_date >= ? AND report_date <= ?");
 
     $raw_months = [];
     $months_data = [];
@@ -60,96 +46,46 @@ try {
     for ($i = 14; $i >= 0; $i--) {
         $first_day  = date('Y-m-01', strtotime("-$i months"));
         $last_day   = date('Y-m-t',  strtotime("-$i months"));
-        $month_label = date('M Y', strtotime($first_day));
+        $month_label = wcc_date('M Y', strtotime($first_day));
 
-        $tk = $pdo->prepare("SELECT ticket_id, equip_id, report_date, report_time
-                               FROM active_tickets
-                              WHERE status = 'CLOSED' AND report_date >= ? AND report_date <= ?");
-        $tk->execute([$first_day, $last_day]);
-        $tickets = $tk->fetchAll(PDO::FETCH_ASSOC);
+        $s = $summary($first_day, $last_day);
 
-        $ax = $pdo->prepare("SELECT a.ticket_id, a.action_start, a.action_end, a.root_cause, a.action_taken
-                               FROM ticket_actions a
-                               JOIN active_tickets t ON a.ticket_id = t.ticket_id
-                              WHERE t.status = 'CLOSED' AND t.report_date >= ? AND t.report_date <= ?
-                              ORDER BY a.action_start ASC");
-        $ax->execute([$first_day, $last_day]);
-        $byTicket = [];
-        foreach ($ax->fetchAll(PDO::FETCH_ASSOC) as $a) $byTicket[$a['ticket_id']][] = $a;
-
-        $monthSched = $countWorkingDays($first_day, $last_day) * $SHIFT_HOURS * 60;
-
-        $monthRows = [];
-        $monthAssets = [];
+        /* the month's weeks that saw a closed ticket (ISO week/year, so December -> January is handled), each the
+           engine's summary over that week's days inside this month */
         $weeks = [];
-
-        foreach ($tickets as $t) {
-            $eid = $t['equip_id'];
-            if (!isset($monthAssets[$eid])) $monthAssets[$eid] = ['windows' => [], 'failures' => 0];
-
-            $m = wcc_kpi_ticket_metrics($t, $byTicket[$t['ticket_id']] ?? [], $calendar);
-            if (!$m['measurable']) continue;
-
-            $monthRows[] = $m;
-            $monthAssets[$eid]['failures']++;
-
-            $report = strtotime($t['report_date'] . ' ' . $t['report_time']);
-            $ends = [];
-            foreach (($byTicket[$t['ticket_id']] ?? []) as $a) {
-                if (empty($a['action_end']) || strncmp((string)$a['action_end'], '0000-00-00', 10) === 0) continue;
-                $e = strtotime((string)$a['action_end']);
-                if ($e !== false && $e > 0) $ends[] = $e;
-            }
-            $window = $ends ? ['start' => $report, 'end' => max($ends)] : null;
-            if ($window) $monthAssets[$eid]['windows'][] = $window;
-
-            // Weekly bucket (ISO week/year so December→January is handled).
-            $wk = date('W', $report); $yr = date('o', $report); $wlabel = 'Week ' . $wk;
-            if (!isset($weeks[$wlabel])) $weeks[$wlabel] = ['rows' => [], 'assets' => [], 'failures' => 0, 'year' => $yr, 'week' => $wk];
-            $weeks[$wlabel]['rows'][] = $m;
-            $weeks[$wlabel]['failures']++;
-            if (!isset($weeks[$wlabel]['assets'][$eid])) $weeks[$wlabel]['assets'][$eid] = ['windows' => [], 'failures' => 0];
-            $weeks[$wlabel]['assets'][$eid]['failures']++;
-            if ($window) $weeks[$wlabel]['assets'][$eid]['windows'][] = $window;
+        $weeksOf->execute([$first_day, $last_day]);
+        foreach ($weeksOf->fetchAll(PDO::FETCH_COLUMN) as $day) {
+            $t = strtotime((string)$day);
+            $weeks[date('o', $t) . '-' . date('W', $t)] = [(int)date('o', $t), (int)date('W', $t)];
         }
-
-        $magg   = wcc_kpi_aggregate($monthRows);
-        $mplant = $rollup($monthAssets, $monthSched);
-        // A month with no failures has no mean time BETWEEN failures — emit null so
-        // Chart.js draws a gap instead of a spike that flattens every real month.
-        $mtbf_hours = $mplant['mtbf'] === null ? null : round($mplant['mtbf'] / 60, 1);
-
-        // Weekly rows
         ksort($weeks);
         $weekly_processed = [];
-        foreach ($weeks as $wlabel => $w) {
-            $dto = new DateTime(); $dto->setISODate($w['year'], $w['week']);
-            $ws = $dto->format('Y-m-d'); $dto->modify('+6 days'); $we = $dto->format('Y-m-d');
-            $wSched = $countWorkingDays($ws, $we) * $SHIFT_HOURS * 60;
-            $wagg   = wcc_kpi_aggregate($w['rows']);
-            $wplant = $rollup($w['assets'], $wSched);
+        foreach ($weeks as [$yr, $wk]) {
+            $dto = new DateTime(); $dto->setISODate($yr, $wk);
+            $ws = max($dto->format('Y-m-d'), $first_day); $dto->modify('+6 days'); $we = min($dto->format('Y-m-d'), $last_day);
+            $w = $summary($ws, $we);
             $weekly_processed[] = [
-                'week'     => $wlabel,
+                'week'     => 'Week ' . sprintf('%02d', $wk),
                 'failures' => $w['failures'],
-                'mttd'     => $wagg['mtta'],   // response (MTTA)
-                'mttr'     => $wagg['mttr'],
-                'mdt'      => $wagg['mdt'],
-                'mtbf'     => $wplant['mtbf'] === null ? null : round($wplant['mtbf'] / 60, 1),
+                'mttd'     => $w['mtta'],   // response (MTTA)
+                'mttr'     => $w['mttr'],
+                'mdt'      => $w['mdt'],
+                'mtbf'     => $hours($w['mtbf']),
             ];
         }
 
         $raw_months[] = [
             'month'      => $month_label,
-            'real_mttd'  => $magg['mtta'],   // response (MTTA)
-            'real_mttr'  => $magg['mttr'],   // elapsed repair
-            'real_mdt'   => $magg['mdt'],
-            'real_mtbf'  => $mtbf_hours,
-            'failures'   => $mplant['failures'],
-            'total_mttd' => $magg['mtta'] * $magg['count'],
-            'count_mttd' => $magg['count'],
-            'total_mttr' => $magg['mttr'] * $magg['count'],
-            'count_mttr' => $magg['count'],
-            'uptime_hours' => $mplant['uptime'] / 60,
+            'real_mttd'  => $s['mtta'],   // response (MTTA)
+            'real_mttr'  => $s['mttr'],   // elapsed repair
+            'real_mdt'   => $s['mdt'],
+            'real_mtbf'  => $hours($s['mtbf']),
+            'failures'   => $s['failures'],
+            'total_mttd' => $s['mtta'] * $s['mtta_count'],   /* OP-71: MTTA leaves backfills out */
+            'count_mttd' => $s['mtta_count'],
+            'total_mttr' => $s['mttr'] * $s['count'],
+            'count_mttr' => $s['count'],
+            'uptime_hours' => $s['uptime'] / 60,
             'weekly_processed' => $weekly_processed,
         ];
     }
@@ -202,5 +138,5 @@ try {
 
 } catch (Exception $e) {
     error_log('[WCC get_historical_kpis] ' . $e->getMessage());
-    echo json_encode(['status' => 'error', 'message' => 'Could not load KPI history.']);
+    echo json_encode(['status' => 'error', 'message' => __('api.msg.could_not_load_kpi_history')]);
 }

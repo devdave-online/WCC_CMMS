@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- CA-06 (David 2026-10-20): HTTPS only. No cleartext to any host - the password and the
+     session cookie never travel unencrypted. The plant's own CA (raw/plant_ca, mkcert) stays trusted. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="user" />
+            <certificates src="@raw/plant_ca" />
+            <!-- 18 Dec 2026: the server PC was reinstalled (DESKTOP-31099C3) with a new mkcert CA. The old one stays
+                 for any server still on it. -->
+            <certificates src="@raw/plant_ca_2026" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

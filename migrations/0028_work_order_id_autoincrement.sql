@@ -1,0 +1,39 @@
+-- 0028  work_orders.wo_id -> INT AUTO_INCREMENT
+--
+-- WHY. Work-order creation was broken in every path, and had been silently:
+--
+--   `wo_id` was varchar(50) NOT NULL with no default and no AUTO_INCREMENT, while every
+--   INSERT in the application omits the column entirely:
+--       _mgmt/app_settings.php:197        (first work order from a PM schedule)
+--       _mgmt/app_settings.php:218        (ad-hoc work order)
+--       _mgmt/admin_panel.php:259, 284    (PM-generate and direct)
+--       api/v1/resources/work_orders.php:70 (REST create)
+--
+--   There is no STRICT_TRANS_TABLES on this server, so the omitted NOT NULL column was
+--   accepted as '' rather than rejected. The consequences, measured on 2026-09-11:
+--
+--     1. the row WAS created, with an empty primary key;
+--     2. wcc_insert_wo() then threw "Work order insert did not produce an id", because
+--        lastInsertId() is 0 on a non-auto-increment key - so the operator saw a failure
+--        for an insert that had actually happened;
+--     3. the SECOND work order ever created failed outright:
+--        "Duplicate entry '' for key 'PRIMARY'".
+--
+--   So preventive maintenance could not produce a work order, and the work-order workflow
+--   was dead end to end. work_orders held 0 rows, which had looked like "nobody has used
+--   it yet" rather than "it cannot be used".
+--
+-- WHY THIS DIRECTION. The surrounding code was written for an auto-increment integer and
+-- only the column type disagrees:
+--     inc/ticketid.php: wcc_insert_wo() reads lastInsertId()
+--     inc/ticketid.php: wcc_wo_label() casts to int and its docblock says "INT AUTO_INCREMENT"
+--     _maint/wo_takeover.php:13, api/companion/work_order.php:34,63 all cast wo_id to (int)
+-- Making the column match the code is a one-line change; making the code match the column
+-- would be ten changes across five files. Nothing references work_orders by foreign key,
+-- and the table held 0 rows, so this ALTER is free.
+--
+-- wo_attachments.wo_id stays varchar(50): it is a soft reference with no FK, MySQL compares
+-- it to the integer key without complaint, and widening its type is a separate concern.
+
+ALTER TABLE `work_orders`
+    MODIFY `wo_id` INT(11) NOT NULL AUTO_INCREMENT;

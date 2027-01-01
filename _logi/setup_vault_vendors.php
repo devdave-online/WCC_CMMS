@@ -1,22 +1,38 @@
 <?php
+
+
+require_once __DIR__ . '/../inc/i18n.php';   /* __() / __e() below - loaded here, not assumed */
+require_once __DIR__ . '/../inc/csp.php';   /* WCC_CN - the nonce this file's markup carries */
 include __DIR__ . '/../auth.php';
 require_once __DIR__ . '/../rbac.php';
 require_perm('manage_vendors');
 
 // Enterprise centralized DB connection (Phase 1 fix)
 require_once __DIR__ . '/../inc/db.php';
+require_once __DIR__ . '/../inc/csrf.php';
+require_once __DIR__ . '/../inc/demo_mode.php';
 $pdo = get_wcc_db_connection();
 
 try {
     // Handle form submission (Add, Update, Delete)
     $error_message = '';
+    $delete_error = '';   /* a refused delete, shown above the list */
     if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+        wcc_csrf_require();
+        wcc_demo_guard_post([], [
+            'delete_vendor_id' => 'Vendor delete',
+            'vendor_name' => 'Vendor write',
+        ]);
         if (isset($_POST['delete_vendor_id'])) {
-            $del_id = $_POST['delete_vendor_id'];
-            $stmt = $pdo->prepare("DELETE FROM vendors_suppliers WHERE vendor_id = ?");
-            $stmt->execute([$del_id]);
-            header("Location: /_logi/setup_vault_vendors.php");
-            exit;
+            /* the delete REST v1 uses too: audited, and a vendor with purchase orders is refused with the reason
+               (the foreign key used to turn that into an error page) - 2026-10-21 */
+            require_once __DIR__ . '/../inc/vendor_rules.php';
+            $del = wcc_vendor_delete($pdo, (int)$_POST['delete_vendor_id'], 'Vendors page');
+            if ($del['ok']) {
+                header("Location: /_logi/setup_vault_vendors.php");
+                exit;
+            }
+            $delete_error = $del['message'];
         }
 
         $id = !empty($_POST['vendor_id']) ? $_POST['vendor_id'] : null;
@@ -54,9 +70,12 @@ try {
             exit;
             } catch (PDOException $e) {
                 if ($e->getCode() == 23000 || $e->getCode() == 1062) {
-                    $error_message = "A vendor with the name '$name' already exists.";
+                    /* filled after the lookup: request data passed INTO __() taints every translation for the taint gate (see inc/i18n.php) */
+                    $error_message = strtr(__('logi.setup_vault_vendors.err_duplicate'), [':name' => $name]);
                 } else {
-                    $error_message = "Database error: " . $e->getMessage();
+                    /* the reason goes to the log: the page used to print the database's own message */
+                    error_log('[WCC setup_vault_vendors] ' . $e->getMessage());
+                    $error_message = __('logi.setup_vault_vendors.err_save');
                 }
             }
         }
@@ -65,15 +84,31 @@ try {
     require_once __DIR__ . '/../rbac.php';
 require_once __DIR__ . '/../inc/demo_mode.php';
 wcc_demo_guard_destructive_get();   // public demo: block ?delete_*=… style handlers
-    $stmt = $pdo->query("SELECT * FROM vendors_suppliers ORDER BY vendor_id ASC");
+require_once __DIR__ . '/../inc/pagination.php';
+
+    /* OB1.5.0 (P1) */
+    $pg = wcc_page_params(50);
+    [$searchSql, $searchBind] = wcc_search_clause($pg['q'], [
+        'vendor_name',
+        'primary_contact_name',
+        'contact_email',
+        'contact_phone',
+        'vendor_type',
+    ]);
+    $base = ' FROM vendors_suppliers WHERE 1=1' . ($searchSql ? ' AND ' . $searchSql : '');
+    $c = $pdo->prepare('SELECT COUNT(*)' . $base);
+    $c->execute($searchBind);
+    $totalItems = (int)$c->fetchColumn();
+    $stmt = $pdo->prepare('SELECT *' . $base . ' ORDER BY vendor_id ASC' . wcc_limit_clause($pg));
+    $stmt->execute($searchBind);
     $items = $stmt->fetchAll(PDO::FETCH_ASSOC);
-} catch (PDOException $e) { die("DB Error: " . $e->getMessage()); }
+} catch (PDOException $e) { wcc_user_error(__('error.load.page'), 'DB Error: ' . $e->getMessage()); /* was die() echoing the raw PDO message. Audit 2026-09-06 */ }
 ?>
 <?php
-$page_title = __('vendors.mgmt_title');
+$page_title = __('admin.tile.vendors');
 require_once __DIR__ . '/../inc/head.php';
 ?>
-    <style>
+    <style nonce="<?= WCC_CN ?>">
         .layer-panel {
             background: transparent !important;
             border: 1px solid var(--panel-border) !important;
@@ -114,89 +149,64 @@ require_once __DIR__ . '/../inc/head.php';
         .filter-token-close:hover { transform: scale(1.2); }
         @keyframes fadeIn { from { opacity: 0; transform: translateY(-5px); } to { opacity: 1; transform: translateY(0); } }
     </style>
-    <script>
-        let activeFilters = [];
-        let filterIdCounter = 0;
-        let activeColumnIndex = -1;
-
-        function getColumnName(index) {
-            let th = document.querySelector("#vendorsTable thead tr").children[index];
-            return th ? (th.innerText || th.textContent).trim() : "Column";
-        }
-
-        function createFilterToken(colIndex, query) {
-            let colName = getColumnName(colIndex);
-            let id = 'filter-' + filterIdCounter++;
-            activeFilters.push({ id: id, colIndex: colIndex, query: query.toUpperCase() });
-            
-            let area = document.getElementById('activeFiltersArea');
-            let token = document.createElement('div');
-            token.id = id;
-            token.className = 'filter-token';
-            token.innerHTML = '<span>' + colName + ':</span> ' + query + ' <div class="filter-token-close" onclick="removeFilterToken(\'' + id + '\')">✖</div>';
-            if (typeof wccAppendFilterToken === 'function') { wccAppendFilterToken(area, token); } else { area.appendChild(token); }
-        }
-
-        function removeFilterToken(id) {
-            activeFilters = activeFilters.filter(f => f.id !== id);
-            let token = document.getElementById(id);
-            if (token) token.remove();
+    <script nonce="<?= WCC_CN ?>">
+        
+        function handleSearchInput(ev) {
             filterTable();
         }
 
-        function handleSearchInput(ev) {
-            if (ev.key === 'Enter' && activeColumnIndex > -1 && ev.target.value.trim() !== '') {
-                lockToken();
-            } else {
-                filterTable();
-            }
-        }
-
-        function lockToken() {
-            var input = document.getElementById("ledgerSearch");
-            var query = input.value.trim();
-            if (query !== '' && activeColumnIndex > -1) {
-                createFilterToken(activeColumnIndex, query);
-                input.value = '';
-                resetSearchPosition();
-            }
-        }
-
         function filterTable() {
-            var input = document.getElementById("ledgerSearch");
-            var globalFilter = input.value.toUpperCase();
-            var table = document.getElementById("vendorsTable");
+            var globalInput = document.getElementById("ledgerSearch");
+            var globalFilter = globalInput ? globalInput.value.toUpperCase() : "";
+            var table = document.querySelector(".data-table"); // Find the table
+            if(!table) return;
             var tr = table.getElementsByClassName("parent-row");
+            var colFilters = document.querySelectorAll(".col-filter");
 
             for (let i = 0; i < tr.length; i++) {
                 let matchFound = true;
                 let tds = tr[i].getElementsByTagName("td");
 
-                for (let f of activeFilters) {
-                    let cell = tds[f.colIndex];
-                    if (cell) {
-                        let txt = cell.textContent || cell.innerText;
-                        if (txt.toUpperCase().indexOf(f.query) === -1) { matchFound = false; break; }
+                const cellMatch = (typeof wccTableCellMatches === 'function')
+                    ? wccTableCellMatches
+                    : function (cell, q) {
+                        const txt = (cell.textContent || cell.innerText || '').toUpperCase();
+                        return txt.indexOf(String(q || '').toUpperCase()) !== -1;
+                    };
+
+                // Column filters
+                for (let input of colFilters) {
+                    let colIdx = parseInt(input.getAttribute("data-col"));
+                    let q = input.value.toUpperCase();
+                    if (q !== "") {
+                        let cell = tds[colIdx];
+                        if (cell && !cellMatch(cell, q)) { matchFound = false; break; }
                     }
                 }
 
-                if (matchFound && globalFilter !== "") {
-                    if (activeColumnIndex > -1) {
-                        let cell = tds[activeColumnIndex];
-                        if (cell) {
-                            let txt = cell.textContent || cell.innerText;
-                            if (txt.toUpperCase().indexOf(globalFilter) === -1) matchFound = false;
-                        }
-                    } else {
-                        let globalMatch = false;
-                        for (let j = 0; j < tds.length; j++) { 
-                            if (tds[j]) {
-                                let txt = tds[j].textContent || tds[j].innerText;
-                                if (txt.toUpperCase().indexOf(globalFilter) > -1) { globalMatch = true; break; }
-                            }
-                        }
-                        if (!globalMatch) matchFound = false;
+                // Dropdown Candy Filters
+                if (typeof activeCandyFilters !== 'undefined') {
+                    if (matchFound && activeCandyFilters.Workshop && activeCandyFilters.Workshop.length > 0) {
+                        let rPlant = tr[i].getAttribute('data-plant') || '';
+                        if (!activeCandyFilters.Workshop.includes(rPlant)) matchFound = false;
                     }
+                    if (matchFound && activeCandyFilters.Line && activeCandyFilters.Line.length > 0) {
+                        let rLine = tr[i].getAttribute('data-line') || '';
+                        if (!activeCandyFilters.Line.includes(rLine)) matchFound = false;
+                    }
+                    if (matchFound && activeCandyFilters.Category && activeCandyFilters.Category.length > 0) {
+                        let rCat = tr[i].getAttribute('data-cat') || '';
+                        if (!activeCandyFilters.Category.includes(rCat)) matchFound = false;
+                    }
+                }
+
+                // Global filter
+                if (matchFound && globalFilter !== "") {
+                    let globalMatch = false;
+                    for (let j = 0; j < tds.length; j++) {
+                        if (tds[j] && cellMatch(tds[j], globalFilter)) { globalMatch = true; break; }
+                    }
+                    if (!globalMatch) matchFound = false;
                 }
 
                 if (matchFound) {
@@ -212,54 +222,15 @@ require_once __DIR__ . '/../inc/head.php';
             }
         
             if (typeof wccRefreshSearchMatchCount === 'function') {
-                wccRefreshSearchMatchCount(tr, globalFilter !== '' || activeFilters.length > 0);
+                let anyColFilter = Array.from(colFilters).some(inp => inp.value !== "");
+                wccRefreshSearchMatchCount(tr, globalFilter !== '' || anyColFilter);
             }
         }
-
-        function allowDrop(ev) { ev.preventDefault(); }
-        function dragSearch(ev) { ev.dataTransfer.setData("text", ev.target.id); }
-        function dropSearch(ev, thElement) {
-            ev.preventDefault();
-            var container = document.getElementById("searchContainerOrig");
-            var input = document.getElementById("ledgerSearch");
-            var lockBtn = document.getElementById("lockTokenBtn");
-            var colIndex = Array.from(thElement.parentNode.children).indexOf(thElement);
-            var query = input.value.trim();
-
-            if (query !== '') {
-                createFilterToken(colIndex, query);
-                input.value = '';
-                resetSearchPosition();
-            } else {
-                thElement.appendChild(container);
-                container.style.marginTop = '10px';
-                input.style.width = '100%';
-                input.placeholder = (typeof t === 'function' ? t('search.type_lock') : 'Type & click 📌 to Lock');
-                activeColumnIndex = colIndex;
-                lockBtn.style.display = 'block';
-                input.focus();
-                filterTable();
-            }
-        }
-
-        function resetSearchPosition() {
-            let wrapper = document.getElementById('searchWrapper');
-            let container = document.getElementById('searchContainerOrig');
-            let input = document.getElementById('ledgerSearch');
-            let lockBtn = document.getElementById('lockTokenBtn');
-            
-            wrapper.appendChild(container);
-            container.style.marginTop = '0';
-            input.style.width = '';
-            input.placeholder = (typeof t === 'function' ? t('search.placeholder_vendors') : 'Search vendors... (Drag to column. Dbl-Click Reset)');
-            lockBtn.style.display = 'none';
-            activeColumnIndex = -1;
-            filterTable();
-        }
+    
 
         function openModal(data = null) {
             if (data) {
-                document.getElementById('modalTitle').innerText = 'Configure Vendor Profile';
+                document.getElementById('modalTitle').innerText = <?= __js('vendors.configure_profile') ?>;
                 document.getElementById('edit_vendor_id').value = data.vendor_id;
                 document.getElementById('edit_vendor_name').value = data.vendor_name;
                 document.getElementById('edit_primary_contact').value = data.primary_contact_name || '';
@@ -273,7 +244,7 @@ require_once __DIR__ . '/../inc/head.php';
                 document.getElementById('edit_remarks').value = data.vendor_remarks || '';
                 document.getElementById('edit_rating').value = data.rating || '5.00';
             } else {
-                document.getElementById('modalTitle').innerText = 'Register New Vendor';
+                document.getElementById('modalTitle').innerText = <?= __js('vendors.register') ?>;
                 document.getElementById('edit_vendor_id').value = '';
                 document.getElementById('edit_vendor_name').value = '';
                 document.getElementById('edit_primary_contact').value = '';
@@ -304,82 +275,97 @@ require_once __DIR__ . '/../inc/head.php';
     </script>
 <?php include __DIR__ . '/../nav.php'; ?>
 
-<div class="dashboard-container">
-    <div class="page-header" style="margin-bottom:10px;">
-        <h1>🏢 <?= __e('vendors.config_title') ?></h1>
-        <div style="display:flex; gap:10px; align-items:center;">
-            <?php if (can('manage_settings')): ?>
-            <a href="/_mgmt/admin_panel.php" class="nav-btn" style="white-space:nowrap;">← Return to Admin Panel</a>
+<main class="dashboard-container">
+    <div class="page-header" data-cn="<?= WCC_CN ?>" data-css="margin-bottom:10px;">
+        <h1>🏢 <?= __e('admin.tile.vendors') ?></h1>
+        <div data-cn="<?= WCC_CN ?>" data-css="display:flex; gap:10px; align-items:center;">
+            <?php if (wcc_admin_panel_opens()): ?>
+            <a href="/_mgmt/admin_panel.php" class="nav-btn" data-cn="<?= WCC_CN ?>" data-css="white-space:nowrap;">← <?= __e('settings.return_admin') ?></a>
             <?php endif; ?>
             <div id="searchWrapper">
-                <div id="searchContainerOrig" style="display:inline-block; position:relative; width:100%;" draggable="true" ondragstart="dragSearch(event)">
-                    <span style="position:absolute; left:12px; top:50%; transform:translateY(-50%); color:var(--text-secondary); pointer-events:none; font-size:1.1em;">🔍</span>
-                        <input type="text" id="ledgerSearch" onkeyup="handleSearchInput(event)" placeholder="<?= __e('search.placeholder_vendors') ?>" 
-                        ondblclick="resetSearchPosition()"
-                        style="padding:8px 35px 8px 35px; border-radius:20px; border: 1px solid var(--text-accent); background:var(--input-bg); color:var(--text-primary); transition: all 0.3s; box-sizing: border-box;">
-                    <span id="lockTokenBtn" onclick="lockToken()" style="display:none; position:absolute; right:10px; top:50%; transform:translateY(-50%); cursor:pointer; font-size:1.1em; transition: transform 0.2s;" title="Lock Token" onmouseover="this.style.transform='translateY(-50%) scale(1.2)'" onmouseout="this.style.transform='translateY(-50%) scale(1)'">🔒</span>
+                <div id="searchContainerOrig" data-cn="<?= WCC_CN ?>" data-css="display:inline-block; position:relative; width:100%;" >
+                    <span data-cn="<?= WCC_CN ?>" data-css="position:absolute; left:12px; top:50%; transform:translateY(-50%); color:var(--text-secondary); pointer-events:none; font-size:1.1em;">🔍</span>
+                        <input type="text" id="ledgerSearch" data-cn="<?= WCC_CN ?>" data-on-keyup="handleSearchInput(event)" placeholder="<?= __e('search.placeholder_vendors') ?>" 
+                        
+                        data-css="padding:8px 35px 8px 35px; border-radius:20px; border: 1px solid var(--text-accent); background:var(--input-bg); color:var(--text-primary); transition: all 0.3s; box-sizing: border-box;">
+                    
                 </div>
             </div>
-            <button class="pill-btn pill-success" style="white-space:nowrap;" onclick="openModal()">+ Add Vendor</button>
+            <button class="pill-btn pill-success" data-cn="<?= WCC_CN ?>" data-css="white-space:nowrap;" data-on-click="openModal()">+ <?= __e('logi.setup_vault_vendors.add_vendor') ?></button>
         </div>
     </div>
     
-    <div id="activeFiltersArea" style="display:flex; gap:8px; margin-bottom:15px; flex-wrap:wrap; min-height:30px; align-items:center;">
+    <?php if ($delete_error !== ''): ?>
+    <div role="alert" class="vendor-delete-refused" data-cn="<?= WCC_CN ?>" data-css="background: var(--danger-bg); border: 1px solid var(--danger-border); color: var(--text-primary); padding: 10px 14px; border-radius: 8px; margin-bottom: 15px;"><?= htmlspecialchars($delete_error) ?></div>
+    <?php endif; ?>
+
+    <div id="activeFiltersArea" data-cn="<?= WCC_CN ?>" data-css="display:flex; gap:8px; margin-bottom:15px; flex-wrap:wrap; min-height:30px; align-items:center;">
             <span id="searchMatchCount" class="search-match-count" aria-live="polite"></span>
         </div>
     
-    <div class="table-container" style="overflow-x: auto;">
+    <div class="table-container" data-cn="<?= WCC_CN ?>" data-css="overflow-x: auto;">
+        <?= wcc_pager_html($pg, $totalItems, 'vendors') ?>
         <table class="data-table" id="vendorsTable">
             <thead>
                 <tr>
-                    <th ondrop="dropSearch(event, this)" ondragover="allowDrop(event)">Vendor ID</th>
-                    <th ondrop="dropSearch(event, this)" ondragover="allowDrop(event)">Vendor Name</th>
-                    <th ondrop="dropSearch(event, this)" ondragover="allowDrop(event)">Type</th>
-                    <th ondrop="dropSearch(event, this)" ondragover="allowDrop(event)">Primary Contact</th>
-                    <th ondrop="dropSearch(event, this)" ondragover="allowDrop(event)">24/7 Hotline</th>
-                    <th ondrop="dropSearch(event, this)" ondragover="allowDrop(event)">Rating</th>
-                    <th>Actions</th>
+                    <th  class="col-min"><?= __e('logi.setup_vault_vendors.vendor_id') ?></th>
+                    <th  class="col-main"><?= __e('logi.setup_vault_vendors.vendor_name') ?></th>
+                    <th  class="col-min"><?= __e('logi.setup_vault_vendors.type') ?></th>
+                    <th  class="col-min"><?= __e('logi.setup_vault_vendors.primary_contact') ?></th>
+                    <th  class="col-min"><?= __e('logi.setup_vault_vendors.24_7_hotline') ?></th>
+                    <th  class="col-min"><?= __e('logi.setup_vault_vendors.rating') ?></th>
+                    <th class="col-min"><?= __e('logi.setup_vault_vendors.actions') ?></th>
+                </tr>
+                <tr class="filter-row">
+                    <th><input type="text" class="col-filter" data-col="0" placeholder="<?= __e('logi.setup_vault_vendors.filter') ?>" data-cn="<?= WCC_CN ?>" data-on-keyup="filterTable()" data-css="width:100%; box-sizing:border-box; padding:4px; border-radius:4px; border:1px solid var(--panel-border); background:rgba(0,0,0,0.1); color:var(--text-primary);"></th>
+                    <th><input type="text" class="col-filter" data-col="1" placeholder="<?= __e('logi.setup_vault_vendors.filter') ?>" data-cn="<?= WCC_CN ?>" data-on-keyup="filterTable()" data-css="width:100%; box-sizing:border-box; padding:4px; border-radius:4px; border:1px solid var(--panel-border); background:rgba(0,0,0,0.1); color:var(--text-primary);"></th>
+                    <th><input type="text" class="col-filter" data-col="2" placeholder="<?= __e('logi.setup_vault_vendors.filter') ?>" data-cn="<?= WCC_CN ?>" data-on-keyup="filterTable()" data-css="width:100%; box-sizing:border-box; padding:4px; border-radius:4px; border:1px solid var(--panel-border); background:rgba(0,0,0,0.1); color:var(--text-primary);"></th>
+                    <th><input type="text" class="col-filter" data-col="3" placeholder="<?= __e('logi.setup_vault_vendors.filter') ?>" data-cn="<?= WCC_CN ?>" data-on-keyup="filterTable()" data-css="width:100%; box-sizing:border-box; padding:4px; border-radius:4px; border:1px solid var(--panel-border); background:rgba(0,0,0,0.1); color:var(--text-primary);"></th>
+                    <th><input type="text" class="col-filter" data-col="4" placeholder="<?= __e('logi.setup_vault_vendors.filter') ?>" data-cn="<?= WCC_CN ?>" data-on-keyup="filterTable()" data-css="width:100%; box-sizing:border-box; padding:4px; border-radius:4px; border:1px solid var(--panel-border); background:rgba(0,0,0,0.1); color:var(--text-primary);"></th>
+                    <th><input type="text" class="col-filter" data-col="5" placeholder="<?= __e('logi.setup_vault_vendors.filter') ?>" data-cn="<?= WCC_CN ?>" data-on-keyup="filterTable()" data-css="width:100%; box-sizing:border-box; padding:4px; border-radius:4px; border:1px solid var(--panel-border); background:rgba(0,0,0,0.1); color:var(--text-primary);"></th>
+                    <th></th>
                 </tr>
             </thead>
             <tbody>
                 <?php foreach($items as $i): ?>
-                <tr class="parent-row" data-id="<?= $i['vendor_id'] ?>">
-                    <td style="font-family: monospace; color: var(--text-secondary);">
+                <tr class="parent-row" data-id="<?= htmlspecialchars((string)($i['vendor_id']), ENT_QUOTES, 'UTF-8') ?>">
+                    <td data-cn="<?= WCC_CN ?>" data-css="font-family: monospace; color: var(--text-secondary);">
                         <span class="row-arrow">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
                         </span>
-                        <?= htmlspecialchars($i['vendor_id']) ?>
+                        <?= htmlspecialchars((string)$i['vendor_id']) ?>
                     </td>
-                    <td style="font-weight:bold; color:var(--text-accent);"><?= htmlspecialchars($i['vendor_name']) ?></td>
-                    <td><span class="prio-badge badge-normal" style="background:var(--child-bg); color:var(--text-secondary); border: 1px solid var(--panel-border);"><?= htmlspecialchars($i['vendor_type'] ?? 'Uncategorized') ?></span></td>
-                    <td><?= htmlspecialchars($i['primary_contact_name'] ?? 'N/A') ?></td>
-                    <td style="color:#ef4444; font-weight:bold;"><?= htmlspecialchars($i['emergency_contact'] ?? 'N/A') ?></td>
-                    <td><?= htmlspecialchars($i['rating']) ?> / 5.00</td>
-                    <td style="display: flex; gap: 5px;">
+                    <td data-cn="<?= WCC_CN ?>" data-css="font-weight:bold; color:var(--text-accent);"><?= htmlspecialchars((string)$i['vendor_name']) ?></td>
+                    <td><span class="prio-badge badge-normal" data-cn="<?= WCC_CN ?>" data-css="background:var(--child-bg); color:var(--text-secondary); border: 1px solid var(--panel-border);"><?= htmlspecialchars(__enum('vendor.type', $i['vendor_type']) ?: __('logi.vendors.uncategorized')) ?></span></td>
+                    <td><?= htmlspecialchars($i['primary_contact_name'] ?? __('common.na')) ?></td>
+                    <td data-cn="<?= WCC_CN ?>" data-css="color:#ef4444; font-weight:bold;"><?= htmlspecialchars($i['emergency_contact'] ?? __('common.na')) ?></td>
+                    <td><?= __e('logi.vendors.rating_of', ['rating' => $i['rating']]) ?></td>
+                    <td><div data-cn="<?= WCC_CN ?>" data-css="display:flex; gap:5px; flex-wrap:wrap;"><?php /* flex on the cell itself took it out of table layout; the buttons wrap so a narrow column grows a row instead of clipping Delete (it sat 31px past the table at 1440) */ ?>
                         <button type="button" class="pill-btn pill-warning pill-sm"
-                            onclick='openModal(<?= htmlspecialchars(json_encode($i), ENT_QUOTES, "UTF-8") ?>)'>Configure</button>
-                        <form id="vendorForm_<?= htmlspecialchars($i['vendor_id']) ?>" method="POST" style="margin:0;">
-                            <input type="hidden" name="delete_vendor_id" value="<?= htmlspecialchars($i['vendor_id']) ?>">
-                            <button type="button" onclick="openWccConfirm('Are you sure you want to delete this vendor?', function() { document.getElementById('vendorForm_<?= htmlspecialchars($i['vendor_id']) ?>').submit(); }, 'Delete Vendor');" class="pill-btn pill-danger pill-sm">Delete</button>
+                            data-cn='<?= WCC_CN ?>' data-on-click='openModal(<?= htmlspecialchars(json_encode($i), ENT_QUOTES, "UTF-8") ?>)'><?= __e('logi.setup_vault_vendors.configure') ?></button>
+                        <form id="vendorForm_<?= htmlspecialchars((string)$i['vendor_id']) ?>" method="POST" data-cn="<?= WCC_CN ?>" data-css="margin:0;">
+                            <input type="hidden" name="csrf" value="<?= htmlspecialchars(wcc_csrf_token(), ENT_QUOTES, 'UTF-8') ?>">
+                            <input type="hidden" name="delete_vendor_id" value="<?= htmlspecialchars((string)$i['vendor_id']) ?>">
+                            <button type="button" data-cn="<?= WCC_CN ?>" data-on-click="wccConfirmSubmit(this.form, <?= __jsa('logi.setup_vault_vendors.confirm_delete') ?>, <?= __jsa('logi.setup_vault_vendors.confirm_delete_title') ?>)" class="pill-btn pill-danger pill-sm"><?= __e('logi.setup_vault_vendors.delete') ?></button>
                         </form>
-                    </td>
+                    </div></td>
                 </tr>
-                <tr class="child-row" id="acc-<?= $i['vendor_id'] ?>">
+                <tr class="child-row" id="acc-<?= htmlspecialchars((string)($i['vendor_id']), ENT_QUOTES, 'UTF-8') ?>">
                     <td colspan="12">
-                        <div class="child-content" style="display: grid; grid-template-columns: 1fr; gap: 20px;">
+                        <div class="child-content" data-cn="<?= WCC_CN ?>" data-css="display: grid; grid-template-columns: 1fr; gap: 20px;">
                             <div class="layer-panel">
-                                <h4 style="margin-top:0; border-bottom:1px solid var(--panel-border); padding-bottom:5px; color:var(--text-accent);">Vendor Master Profile</h4>
-                                <div class="data-pair"><strong>Vendor Name:</strong> <span><?= htmlspecialchars($i['vendor_name']) ?></span></div>
-                                <div class="data-pair"><strong>Vendor Type:</strong> <span><?= htmlspecialchars($i['vendor_type'] ?? 'N/A') ?></span></div>
-                                <div class="data-pair"><strong>Primary Contact:</strong> <span><?= htmlspecialchars($i['primary_contact_name'] ?? 'N/A') ?></span></div>
-                                <div class="data-pair"><strong>Email:</strong> <span><?= htmlspecialchars($i['contact_email'] ?? 'N/A') ?></span></div>
-                                <div class="data-pair"><strong>Direct Phone:</strong> <span><?= htmlspecialchars($i['contact_phone'] ?? 'N/A') ?></span></div>
-                                <div class="data-pair"><strong>Emergency/24-7 Contact:</strong> <span style="color:#f87171; font-weight:bold;"><?= htmlspecialchars($i['emergency_contact'] ?? 'N/A') ?></span></div>
-                                <div class="data-pair"><strong>Payment Terms:</strong> <span><?= htmlspecialchars($i['payment_terms'] ?? 'N/A') ?></span></div>
-                                <div class="data-pair"><strong>Address:</strong> <span><?= htmlspecialchars($i['vendor_address'] ?? 'N/A') ?></span></div>
-                                <div class="data-pair"><strong>Shipping Time:</strong> <span><?= htmlspecialchars($i['shipping_time'] ?? 'N/A') ?></span></div>
-                                <div class="data-pair"><strong>Remarks:</strong> <span><?= nl2br(htmlspecialchars($i['vendor_remarks'] ?? 'N/A')) ?></span></div>
-                                <div class="data-pair"><strong>Added On:</strong> <span><?= htmlspecialchars($i['created_at']) ?></span></div>
+                                <h4 data-cn="<?= WCC_CN ?>" data-css="margin-top:0; border-bottom:1px solid var(--panel-border); padding-bottom:5px; color:var(--text-accent);"><?= __e('logi.vendors.master_profile') ?></h4>
+                                <div class="data-pair"><strong><?= __e('logi.vendors.l_vendor_name') ?></strong> <span><?= htmlspecialchars((string)$i['vendor_name']) ?></span></div>
+                                <div class="data-pair"><strong><?= __e('logi.vendors.l_vendor_type') ?></strong> <span><?= htmlspecialchars(__enum('vendor.type', $i['vendor_type']) ?: __('common.na')) ?></span></div>
+                                <div class="data-pair"><strong><?= __e('logi.vendors.l_primary_contact') ?></strong> <span><?= htmlspecialchars($i['primary_contact_name'] ?? __('common.na')) ?></span></div>
+                                <div class="data-pair"><strong><?= __e('logi.vendors.l_email') ?></strong> <span><?= htmlspecialchars($i['contact_email'] ?? __('common.na')) ?></span></div>
+                                <div class="data-pair"><strong><?= __e('logi.vendors.l_direct_phone') ?></strong> <span><?= htmlspecialchars($i['contact_phone'] ?? __('common.na')) ?></span></div>
+                                <div class="data-pair"><strong><?= __e('logi.vendors.l_emergency') ?></strong> <span data-cn="<?= WCC_CN ?>" data-css="color:#f87171; font-weight:bold;"><?= htmlspecialchars($i['emergency_contact'] ?? __('common.na')) ?></span></div>
+                                <div class="data-pair"><strong><?= __e('logi.vendors.l_payment_terms') ?></strong> <span><?= htmlspecialchars($i['payment_terms'] ?? __('common.na')) ?></span></div>
+                                <div class="data-pair"><strong><?= __e('logi.vendors.l_address') ?></strong> <span><?= htmlspecialchars($i['vendor_address'] ?? __('common.na')) ?></span></div>
+                                <div class="data-pair"><strong><?= __e('logi.vendors.l_shipping_time') ?></strong> <span><?= htmlspecialchars($i['shipping_time'] ?? __('common.na')) ?></span></div>
+                                <div class="data-pair"><strong><?= __e('logi.vendors.l_remarks') ?></strong> <span><?= nl2br(htmlspecialchars($i['vendor_remarks'] ?? __('common.na'))) ?></span></div>
+                                <div class="data-pair"><strong><?= __e('logi.vendors.l_added_on') ?></strong> <span><?= htmlspecialchars((string)$i['created_at']) ?></span></div>
                             </div>
                         </div>
                     </td>
@@ -388,75 +374,77 @@ require_once __DIR__ . '/../inc/head.php';
             </tbody>
         </table>
     </div>
-</div>
+</main>
 
 <!-- Configuration Modal -->
 <div id="setupModal" class="modal">
-  <div class="modal-content" style="padding: 30px; box-shadow: 0 20px 40px rgba(0,0,0,0.5);">
-    <span class="close" onclick="document.getElementById('setupModal').style.display='none'">&times;</span>
-    <h2 id="modalTitle" style="color: var(--text-primary);"><?= __e('vendors.register') ?></h2>
+  <div class="modal-content" data-cn="<?= WCC_CN ?>" data-css="padding: 30px; box-shadow: 0 20px 40px rgba(0,0,0,0.5);">
+    <span class="close" data-cn="<?= WCC_CN ?>" data-on-click="document.getElementById('setupModal').style.display='none'">&times;</span>
+    <h2 id="modalTitle" data-cn="<?= WCC_CN ?>" data-css="color: var(--text-primary);"><?= __e('vendors.register') ?></h2>
     <?php if(!empty($error_message)): ?>
-        <div style="background: rgba(239,68,68,0.2); border: 1px solid #ef4444; color: #ef4444; padding: 10px; border-radius: 8px; margin-bottom: 15px;">
+        <div data-cn="<?= WCC_CN ?>" data-css="background: rgba(239,68,68,0.2); border: 1px solid #ef4444; color: #ef4444; padding: 10px; border-radius: 8px; margin-bottom: 15px;">
             <?= htmlspecialchars($error_message) ?>
         </div>
-        <script>
+        <script nonce="<?= WCC_CN ?>">
             window.onload = function() {
                 openModal();
             }
         </script>
     <?php endif; ?>
     <form method="POST">
+        <input type="hidden" name="csrf" value="<?= htmlspecialchars(wcc_csrf_token(), ENT_QUOTES, 'UTF-8') ?>">
         <input type="hidden" name="vendor_id" id="edit_vendor_id">
         
-        <div class="layer-box" style="padding: 20px; background: var(--card-bg); border-radius: 8px; border: 1px solid var(--panel-border); margin-bottom: 20px;">
-            <h4 style="margin-top:0; border-bottom: 1px solid var(--panel-border); padding-bottom: 10px; color: var(--text-accent);">Vendor Master Profile</h4>
+        <div class="layer-box" data-cn="<?= WCC_CN ?>" data-css="padding: 20px; background: var(--card-bg); border-radius: 8px; border: 1px solid var(--panel-border); margin-bottom: 20px;">
+            <h4 data-cn="<?= WCC_CN ?>" data-css="margin-top:0; border-bottom: 1px solid var(--panel-border); padding-bottom: 10px; color: var(--text-accent);"><?= __e('logi.vendors.master_profile') ?></h4>
             
-            <label style="color:var(--text-secondary); display:block; margin-top:10px;">Vendor Name * (Official legal entity)</label>
-            <input type="text" name="vendor_name" id="edit_vendor_name" required style="width:100%; box-sizing:border-box; padding:8px; margin-bottom: 10px; border-radius:4px; background:var(--input-bg); border:1px solid var(--input-border); color:var(--text-primary);">
+            <label data-cn="<?= WCC_CN ?>" data-css="color:var(--text-secondary); display:block; margin-top:10px;"><?= __e('logi.setup_vault_vendors.f_name') ?></label>
+            <input type="text" name="vendor_name" id="edit_vendor_name" required data-cn="<?= WCC_CN ?>" data-css="width:100%; box-sizing:border-box; padding:8px; margin-bottom: 10px; border-radius:4px; background:var(--input-bg); border:1px solid var(--input-border); color:var(--text-primary);">
             
-            <label style="color:var(--text-secondary); display:block;">Vendor Category / Type</label>
-            <select name="vendor_type" id="edit_vendor_type" style="width:100%; box-sizing:border-box; padding:8px; margin-bottom: 10px; border-radius:4px; background:var(--input-bg); border:1px solid var(--input-border); color:var(--text-primary);">
-                <option value="">Select Category</option>
-                <option value="Equipment Vendor (OEM)">Equipment Vendor (OEM)</option>
-                <option value="Spare Parts Vendor">Spare Parts Vendor</option>
-                <option value="Auxiliary/Consumables Vendor">Auxiliary/Consumables Vendor</option>
-                <option value="Service & Maintenance Contractor">Service & Maintenance Contractor</option>
-                <option value="Software & IT Solutions">Software & IT Solutions</option>
-                <option value="General Services & Logistics">General Services & Logistics</option>
+            <label data-cn="<?= WCC_CN ?>" data-css="color:var(--text-secondary); display:block;"><?= __e('logi.setup_vault_vendors.f_type') ?></label>
+            <select name="vendor_type" id="edit_vendor_type" data-cn="<?= WCC_CN ?>" data-css="width:100%; box-sizing:border-box; padding:8px; margin-bottom: 10px; border-radius:4px; background:var(--input-bg); border:1px solid var(--input-border); color:var(--text-primary);">
+                <option value=""><?= __e('logi.setup_vault_vendors.select_category') ?></option>
+                <option value="Equipment Vendor (OEM)"><?= __e('logi.setup_vault_vendors.equipment_vendor_oem') ?></option>
+                <option value="Spare Parts Vendor"><?= __e('logi.setup_vault_vendors.spare_parts_vendor') ?></option>
+                <option value="Auxiliary/Consumables Vendor"><?= __e('logi.setup_vault_vendors.auxiliary_consumables_vendor') ?></option>
+                <option value="Service & Maintenance Contractor"><?= __e('logi.setup_vault_vendors.service_maintenance_contractor') ?></option>
+                <option value="Software & IT Solutions"><?= __e('logi.setup_vault_vendors.software_it_solutions') ?></option>
+                <option value="General Services & Logistics"><?= __e('logi.setup_vault_vendors.general_services_logistics') ?></option>
             </select>
             
-            <label style="color:var(--text-secondary); display:block;">Primary Contact Name</label>
-            <input type="text" name="primary_contact_name" id="edit_primary_contact" style="width:100%; box-sizing:border-box; padding:8px; margin-bottom: 10px; border-radius:4px; background:var(--input-bg); border:1px solid var(--input-border); color:var(--text-primary);">
+            <label data-cn="<?= WCC_CN ?>" data-css="color:var(--text-secondary); display:block;"><?= __e('logi.setup_vault_vendors.f_contact_name') ?></label>
+            <input type="text" name="primary_contact_name" id="edit_primary_contact" data-cn="<?= WCC_CN ?>" data-css="width:100%; box-sizing:border-box; padding:8px; margin-bottom: 10px; border-radius:4px; background:var(--input-bg); border:1px solid var(--input-border); color:var(--text-primary);">
             
-            <label style="color:var(--text-secondary); display:block;">Primary Contact Email</label>
-            <input type="email" name="contact_email" id="edit_email" style="width:100%; box-sizing:border-box; padding:8px; margin-bottom: 10px; border-radius:4px; background:var(--input-bg); border:1px solid var(--input-border); color:var(--text-primary);">
+            <label data-cn="<?= WCC_CN ?>" data-css="color:var(--text-secondary); display:block;"><?= __e('logi.setup_vault_vendors.f_contact_email') ?></label>
+            <input type="email" name="contact_email" id="edit_email" data-cn="<?= WCC_CN ?>" data-css="width:100%; box-sizing:border-box; padding:8px; margin-bottom: 10px; border-radius:4px; background:var(--input-bg); border:1px solid var(--input-border); color:var(--text-primary);">
             
-            <label style="color:var(--text-secondary); display:block;">Primary Contact Phone</label>
-            <input type="text" name="contact_phone" id="edit_phone" style="width:100%; box-sizing:border-box; padding:8px; margin-bottom: 10px; border-radius:4px; background:var(--input-bg); border:1px solid var(--input-border); color:var(--text-primary);">
+            <label data-cn="<?= WCC_CN ?>" data-css="color:var(--text-secondary); display:block;"><?= __e('logi.setup_vault_vendors.f_contact_phone') ?></label>
+            <input type="text" name="contact_phone" id="edit_phone" data-cn="<?= WCC_CN ?>" data-css="width:100%; box-sizing:border-box; padding:8px; margin-bottom: 10px; border-radius:4px; background:var(--input-bg); border:1px solid var(--input-border); color:var(--text-primary);">
             
-            <label style="color:var(--text-secondary); display:block;">Emergency/24-7 Contact (For line-down situations)</label>
-            <input type="text" name="emergency_contact" id="edit_emergency" placeholder="Name & Phone" style="width:100%; box-sizing:border-box; padding:8px; margin-bottom: 10px; border-radius:4px; background:var(--input-bg); border:1px solid #f87171; color:var(--text-primary);">
+            <label data-cn="<?= WCC_CN ?>" data-css="color:var(--text-secondary); display:block;"><?= __e('logi.setup_vault_vendors.f_emergency') ?></label>
+            <input type="text" name="emergency_contact" id="edit_emergency" placeholder="<?= __e('logi.setup_vault_vendors.name_phone') ?>" data-cn="<?= WCC_CN ?>" data-css="width:100%; box-sizing:border-box; padding:8px; margin-bottom: 10px; border-radius:4px; background:var(--input-bg); border:1px solid #f87171; color:var(--text-primary);">
             
-            <label style="color:var(--text-secondary); display:block;">Payment Terms (e.g., Net 30, Net 60)</label>
-            <input type="text" name="payment_terms" id="edit_payment" placeholder="e.g. Net 30" style="width:100%; box-sizing:border-box; padding:8px; margin-bottom: 10px; border-radius:4px; background:var(--input-bg); border:1px solid var(--input-border); color:var(--text-primary);">
+            <label data-cn="<?= WCC_CN ?>" data-css="color:var(--text-secondary); display:block;"><?= __e('logi.setup_vault_vendors.f_payment') ?></label>
+            <input type="text" name="payment_terms" id="edit_payment" placeholder="<?= __e('logi.setup_vault_vendors.e_g_net_30') ?>" data-cn="<?= WCC_CN ?>" data-css="width:100%; box-sizing:border-box; padding:8px; margin-bottom: 10px; border-radius:4px; background:var(--input-bg); border:1px solid var(--input-border); color:var(--text-primary);">
             
-            <label style="color:var(--text-secondary); display:block;">Address</label>
-            <textarea name="vendor_address" id="edit_address" placeholder="Physical or Mailing Address" style="width:100%; box-sizing:border-box; padding:8px; margin-bottom: 10px; border-radius:4px; background:var(--input-bg); border:1px solid var(--input-border); color:var(--text-primary); resize:vertical;"></textarea>
+            <label data-cn="<?= WCC_CN ?>" data-css="color:var(--text-secondary); display:block;"><?= __e('logi.setup_vault_vendors.f_address') ?></label>
+            <textarea name="vendor_address" id="edit_address" placeholder="<?= __e('logi.setup_vault_vendors.f_address_ph') ?>" data-cn="<?= WCC_CN ?>" data-css="width:100%; box-sizing:border-box; padding:8px; margin-bottom: 10px; border-radius:4px; background:var(--input-bg); border:1px solid var(--input-border); color:var(--text-primary); resize:vertical;"></textarea>
             
-            <label style="color:var(--text-secondary); display:block;">Shipping Time</label>
-            <input type="text" name="shipping_time" id="edit_shipping" placeholder="e.g. 3-5 Business Days" style="width:100%; box-sizing:border-box; padding:8px; margin-bottom: 10px; border-radius:4px; background:var(--input-bg); border:1px solid var(--input-border); color:var(--text-primary);">
+            <label data-cn="<?= WCC_CN ?>" data-css="color:var(--text-secondary); display:block;"><?= __e('logi.setup_vault_vendors.f_shipping') ?></label>
+            <input type="text" name="shipping_time" id="edit_shipping" placeholder="<?= __e('logi.setup_vault_vendors.e_g_3_5_business') ?>" data-cn="<?= WCC_CN ?>" data-css="width:100%; box-sizing:border-box; padding:8px; margin-bottom: 10px; border-radius:4px; background:var(--input-bg); border:1px solid var(--input-border); color:var(--text-primary);">
 
-            <label style="color:var(--text-secondary); display:block;">Vendor Remarks (Specialties, Items Provided, etc.)</label>
-            <textarea name="vendor_remarks" id="edit_remarks" placeholder="e.g. Winding machines, sprays, pneumatic parts..." style="width:100%; box-sizing:border-box; padding:8px; margin-bottom: 10px; border-radius:4px; background:var(--input-bg); border:1px solid var(--input-border); color:var(--text-primary); resize:vertical;"></textarea>
+            <label data-cn="<?= WCC_CN ?>" data-css="color:var(--text-secondary); display:block;"><?= __e('logi.setup_vault_vendors.f_remarks') ?></label>
+            <textarea name="vendor_remarks" id="edit_remarks" placeholder="<?= __e('logi.setup_vault_vendors.f_remarks_ph') ?>" data-cn="<?= WCC_CN ?>" data-css="width:100%; box-sizing:border-box; padding:8px; margin-bottom: 10px; border-radius:4px; background:var(--input-bg); border:1px solid var(--input-border); color:var(--text-primary); resize:vertical;"></textarea>
             
-            <label style="color:var(--text-secondary); display:block;">Performance Rating (1.00 - 5.00)</label>
-            <input type="number" step="0.01" min="1.00" max="5.00" name="rating" id="edit_rating" placeholder="5.00" style="width:100%; box-sizing:border-box; padding:8px; margin-bottom: 15px; border-radius:4px; background:var(--input-bg); border:1px solid var(--input-border); color:var(--text-primary);">
+            <label data-cn="<?= WCC_CN ?>" data-css="color:var(--text-secondary); display:block;"><?= __e('logi.setup_vault_vendors.f_rating') ?></label>
+            <input type="number" step="0.01" min="1.00" max="5.00" name="rating" id="edit_rating" placeholder="5.00" data-cn="<?= WCC_CN ?>" data-css="width:100%; box-sizing:border-box; padding:8px; margin-bottom: 15px; border-radius:4px; background:var(--input-bg); border:1px solid var(--input-border); color:var(--text-primary);">
         </div>
         
-        <button type="submit" class="pill-btn pill-success pill-block">💾 Save Vendor Configuration</button>
+        <button type="submit" class="pill-btn pill-success pill-block">💾 <?= __e('logi.setup_vault_vendors.save_vendor_configuration') ?></button>
     </form>
   </div>
 </div>
+<?= wcc_pager_script($pg, $totalItems) ?>
 </body>
 </html>
 

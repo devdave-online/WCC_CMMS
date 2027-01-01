@@ -79,7 +79,7 @@ EN = {
     "login_username": "Username",
     "login_password": "Password",
     "login_button": "Sign in",
-    "login_server_hint": "e.g. 192.168.0.152",
+    "login_server_hint": "e.g. 192.168.1.20",
     "biometric_gate_title": "App locked on this device",
     "biometric_gate_body": "Fingerprint, face, or device PIN unlocks the floor app. This setting never leaves the handset.",
     "biometric_unlock": "Unlock",
@@ -125,7 +125,7 @@ T: dict[str, dict[str, str]] = {
         "login_username": "उपयोगकर्ता नाम",
         "login_password": "पासवर्ड",
         "login_button": "साइन इन",
-        "login_server_hint": "उदा. 192.168.0.152",
+        "login_server_hint": "उदा. 192.168.1.20",
         "biometric_gate_title": "इस डिवाइस पर ऐप लॉक है",
         "biometric_gate_body": "फ़िंगरप्रिंट, चेहरा या डिवाइस PIN फ़्लोर ऐप खोलता है। यह सेटिंग हैंडसेट पर ही रहती है।",
         "biometric_unlock": "अनलॉक",
@@ -167,7 +167,7 @@ T: dict[str, dict[str, str]] = {
         "login_username": "Tên đăng nhập",
         "login_password": "Mật khẩu",
         "login_button": "Đăng nhập",
-        "login_server_hint": "vd. 192.168.0.152",
+        "login_server_hint": "vd. 192.168.1.20",
         "biometric_gate_title": "Ứng dụng đã khóa trên thiết bị này",
         "biometric_gate_body": "Vân tay, khuôn mặt hoặc mã PIN mở khóa. Cài đặt chỉ lưu trên máy.",
         "biometric_unlock": "Mở khóa",
@@ -209,7 +209,7 @@ T: dict[str, dict[str, str]] = {
         "login_username": "Nama pengguna",
         "login_password": "Kata sandi",
         "login_button": "Masuk",
-        "login_server_hint": "mis. 192.168.0.152",
+        "login_server_hint": "mis. 192.168.1.20",
         "biometric_gate_title": "Aplikasi terkunci di perangkat ini",
         "biometric_gate_body": "Sidik jari, wajah, atau PIN membuka aplikasi lantai. Pengaturan hanya di perangkat.",
         "biometric_unlock": "Buka kunci",
@@ -412,6 +412,19 @@ COMMON_EURO = {
 }
 
 
+MODULES = Path(__file__).resolve().parent / "locale" / "modules"
+
+
+def module_texts(loc: str) -> dict[str, str]:
+    """CA-17: PPR / PPCL / PCM card texts - tools/locale/modules/en.json, overridden by <loc>.json when present."""
+    import json
+    out = json.loads((MODULES / "en.json").read_text(encoding="utf-8"))
+    f = MODULES / f"{loc}.json"
+    if loc != "en" and f.exists():
+        out.update({k: v for k, v in json.loads(f.read_text(encoding="utf-8")).items() if k in out and v})
+    return out
+
+
 def merge(loc: str) -> dict[str, str]:
     out = dict(EN)
     if loc in T:
@@ -522,7 +535,7 @@ def main() -> None:
     assert len(FOLDERS) == 34, len(FOLDERS)
     for loc, folder_name in FOLDERS.items():
         folder = RES / "values" if folder_name is None else RES / folder_name
-        write_xml(folder, merge(loc), loc)
+        write_xml(folder, {**merge(loc), **module_texts(loc)}, loc)
         print(f"wrote {folder.relative_to(RES)} ({loc})")
     print("OK", len(FOLDERS), "locales")
 

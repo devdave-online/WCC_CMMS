@@ -23,6 +23,7 @@
  */
 
 require_once __DIR__ . '/db.php';
+require_once __DIR__ . '/i18n.php';   /* the label is what a person reads: stock.state.* */
 
 const WCC_STOCK_STATES = [
     // state       => [icon (inc/icons.php),  css colour var,          short label]
@@ -90,10 +91,11 @@ function wcc_stock_status(array $part, bool $onOrder = false, ?array $cfg = null
         else                     $state = 'approaching';
     }
 
-    [$icon, $color, $label] = WCC_STOCK_STATES[$state];
+    [$icon, $color] = WCC_STOCK_STATES[$state];
 
-    // Enrich the out-of-stock tooltip when relief is genuinely on the way.
-    if ($state === 'out' && $onOrder) $label = 'Out of stock — replenishment on the way';
+    // The label in the reader's language (the English in WCC_STOCK_STATES documents the states);
+    // the out-of-stock tooltip is enriched when relief is genuinely on the way.
+    $label = __('stock.state.' . ($state === 'out' && $onOrder ? 'out_on_order' : $state));
 
     return ['state' => $state, 'icon' => $icon, 'color' => $color, 'label' => $label];
 }

@@ -1,0 +1,2938 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "PPCL REST API",
+    "version": "1.1.0",
+    "description": "Process Parameters (PPCL) gateway. The guide with examples is api/REST.md.\n\nBase: `/api/ppcl/v1/` (rewrite) or `/api/ppcl/v1/index.php/` (PATH_INFO). The module endpoints `/api/ppcl/*.php` take the same requests: this gateway forwards to them.\n\n**Auth (any one):**\n- `Authorization: Bearer <token>` or `X-PPCL-Session: <token>` from POST /auth/login (12 hours)\n- `X-API-Key: <key>` or `Authorization: ApiKey <key>` (issued on /_ppcl/integrations.php or by POST /api-keys)\n\nThe gateway does not take the browser's session cookie. `x-permission` on every operation names who may call it: the plant accounts' `ppcl.*` permissions (CMMS Access & Roles). A key stored without a permission list holds ppcl.view, ppcl.execute and ppcl.records.view; a key never holds ppcl.integrations or ppcl.data.\n\n**Answers:** `{\"status\":\"success\",\"apiVersion\":\"v1\",...}` or the Error schema. 400 malformed request, 401 not signed in, 403 missing permission, 404 no such item, 405 method not routed, 409 conflicts with what is stored, 410 withdrawn (/import, the /store write, /users), 413 body too large (a record over 1 MB, an upload larger than the server accepts), 422 a rule refused the input, 429 too many failed sign-ins, 500 a server fault (no detail; `ref` names it in the server log), 503 database unavailable or attachment storage unprotected. A database constraint is not a server fault: a duplicate or a row still in use answers 409, a reference to a missing row 422.\n\nThe whole-configuration save (PUT/POST/PATCH /store) answers 410 since 2026-10-14: write one item at a time through /entities and the structure routes, records through /records.\n\nAccount administration (/users, /users/{id}) is withdrawn: 410 to every method since 2026-10-14 - people are managed in People & Competence (/_pcm/). Uploads go to POST /attachments as multipart/form-data."
+  },
+  "servers": [
+    { "url": "/api/ppcl/v1", "description": "Rewrite (preferred)" },
+    { "url": "/api/ppcl/v1/index.php", "description": "PATH_INFO fallback" }
+  ],
+  "tags": [
+    { "name": "Auth" },
+    { "name": "Structure" },
+    { "name": "Store" },
+    { "name": "Records" },
+    { "name": "Attachments" },
+    { "name": "Drafts" },
+    { "name": "Analytics" },
+    { "name": "Integrations" },
+    { "name": "Admin" }
+  ],
+  "components": {
+    "securitySchemes": {
+      "BearerSession": { "type": "http", "scheme": "bearer", "description": "Session token from POST /auth/login" },
+      "PpclSessionHeader": { "type": "apiKey", "in": "header", "name": "X-PPCL-Session" },
+      "ApiKeyHeader": { "type": "apiKey", "in": "header", "name": "X-API-Key" }
+    },
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "description": "Every refusal: status, message, apiVersion and error {code, message} - the gateway's own (404 unknown route, 405 of a method it does not route, 410 of a withdrawn route, 413 an upload larger than the server accepts, 503) and the module endpoint's, which the gateway passes on with the endpoint's status, message and other fields (ref, redirect, field, event, reason, errors, needApproval ...). A 5xx that hides a server fault carries ref, the reference under which the details are in the server log.",
+        "properties": {
+          "status": { "type": "string", "example": "error" },
+          "message": { "type": "string" },
+          "apiVersion": { "type": "string", "example": "v1" },
+          "ref": { "type": "string", "description": "Server-log reference of a hidden 5xx (8 hex characters)" },
+          "field": { "type": "string", "description": "A webhook refusal (422): the field it is about, url or events" },
+          "event": { "type": "string", "description": "A webhook refusal (422): the event name the module does not send" },
+          "reason": { "type": "string", "description": "A webhook address refusal (422): url, url_credentials, url_host, url_resolve or url_private" },
+          "error": { "type": "object", "properties": { "code": { "type": "integer" }, "message": { "type": "string" } } }
+        }
+      }
+    },
+    "requestBodies": {
+      "BuildingCreate": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": ["name"],
+              "properties": {
+                "id": { "type": "string", "description": "Optional: 1-64 letters, digits, _ or - (taken: 409)" },
+                "name": { "type": "string", "description": "1..120 characters, unique among buildings (ignoring case)" },
+                "description": { "type": "string" }
+              }
+            }
+          }
+        }
+      },
+      "BuildingUpdateById": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": ["id"],
+              "properties": {
+                "id": { "type": "string" },
+                "name": { "type": "string", "description": "1..120 characters, unique among buildings (ignoring case)" },
+                "description": { "type": "string" }
+              }
+            }
+          }
+        }
+      },
+      "BuildingUpdate": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "properties": {
+                "name": { "type": "string", "description": "1..120 characters, unique among buildings (ignoring case)" },
+                "description": { "type": "string" }
+              }
+            }
+          }
+        }
+      },
+      "ProjectCreate": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": ["name", "buildingId"],
+              "properties": {
+                "id": { "type": "string", "description": "Optional: 1-64 letters, digits, _ or - (taken: 409)" },
+                "buildingId": { "type": "string", "description": "An existing building" },
+                "name": { "type": "string", "description": "1..120 characters, unique within the building" },
+                "description": { "type": "string" }
+              }
+            }
+          }
+        }
+      },
+      "ProjectUpdateById": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": ["id"],
+              "properties": {
+                "id": { "type": "string" },
+                "buildingId": { "type": "string", "description": "An existing building" },
+                "name": { "type": "string", "description": "1..120 characters, unique within the building" },
+                "description": { "type": "string" }
+              }
+            }
+          }
+        }
+      },
+      "ProjectUpdate": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "properties": {
+                "buildingId": { "type": "string", "description": "An existing building" },
+                "name": { "type": "string", "description": "1..120 characters, unique within the building" },
+                "description": { "type": "string" }
+              }
+            }
+          }
+        }
+      },
+      "FamilyCreate": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": ["name", "projectId"],
+              "properties": {
+                "id": { "type": "string", "description": "Optional: 1-64 letters, digits, _ or - (taken: 409)" },
+                "projectId": { "type": "string", "description": "An existing project" },
+                "name": { "type": "string", "description": "1..120 characters, unique within the project" },
+                "description": { "type": "string" }
+              }
+            }
+          }
+        }
+      },
+      "FamilyUpdateById": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": ["id"],
+              "properties": {
+                "id": { "type": "string" },
+                "projectId": { "type": "string", "description": "An existing project" },
+                "name": { "type": "string", "description": "1..120 characters, unique within the project" },
+                "description": { "type": "string" }
+              }
+            }
+          }
+        }
+      },
+      "FamilyUpdate": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "properties": {
+                "projectId": { "type": "string", "description": "An existing project" },
+                "name": { "type": "string", "description": "1..120 characters, unique within the project" },
+                "description": { "type": "string" }
+              }
+            }
+          }
+        }
+      },
+      "ProductCreate": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": ["name", "familyId"],
+              "properties": {
+                "id": { "type": "string", "description": "Optional: 1-64 letters, digits, _ or - (taken: 409)" },
+                "familyId": { "type": "string", "description": "An existing product family" },
+                "name": { "type": "string", "description": "1..120 characters, unique within the family" },
+                "description": { "type": "string" }
+              }
+            }
+          }
+        }
+      },
+      "ProductUpdateById": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": ["id"],
+              "properties": {
+                "id": { "type": "string" },
+                "familyId": { "type": "string", "description": "An existing product family" },
+                "name": { "type": "string", "description": "1..120 characters, unique within the family" },
+                "description": { "type": "string" }
+              }
+            }
+          }
+        }
+      },
+      "ProductUpdate": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "properties": {
+                "familyId": { "type": "string", "description": "An existing product family" },
+                "name": { "type": "string", "description": "1..120 characters, unique within the family" },
+                "description": { "type": "string" }
+              }
+            }
+          }
+        }
+      },
+      "ProcessCreate": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": ["name", "productId"],
+              "properties": {
+                "id": { "type": "string", "description": "Optional: 1-64 letters, digits, _ or - (taken: 409)" },
+                "productId": { "type": "string", "description": "An existing product" },
+                "name": { "type": "string", "description": "1..120 characters, unique within the product" },
+                "description": { "type": "string" },
+                "templateId": {
+                  "type": "string",
+                  "description": "Links an existing template (null or \"\" unlinks); the parameters are edited on /_ppcl/configuration.php"
+                }
+              }
+            }
+          }
+        }
+      },
+      "ProcessUpdateById": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": ["id"],
+              "properties": {
+                "id": { "type": "string" },
+                "productId": { "type": "string", "description": "An existing product" },
+                "name": { "type": "string", "description": "1..120 characters, unique within the product" },
+                "description": { "type": "string" },
+                "templateId": {
+                  "type": "string",
+                  "description": "Links an existing template (null or \"\" unlinks); the parameters are edited on /_ppcl/configuration.php"
+                }
+              }
+            }
+          }
+        }
+      },
+      "ProcessUpdate": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "properties": {
+                "productId": { "type": "string", "description": "An existing product" },
+                "name": { "type": "string", "description": "1..120 characters, unique within the product" },
+                "description": { "type": "string" },
+                "templateId": {
+                  "type": "string",
+                  "description": "Links an existing template (null or \"\" unlinks); the parameters are edited on /_ppcl/configuration.php"
+                }
+              }
+            }
+          }
+        }
+      },
+      "LineCreate": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": ["name"],
+              "properties": {
+                "id": { "type": "string", "description": "Optional: 1-64 letters, digits, _ or - (taken: 409)" },
+                "name": { "type": "string", "description": "1..120 characters, unique" },
+                "code": { "type": "string" },
+                "buildingId": { "type": "string", "description": "An existing building, or \"\" for none" },
+                "active": { "type": "boolean" }
+              }
+            }
+          }
+        }
+      },
+      "LineUpdateById": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": ["id"],
+              "properties": {
+                "id": { "type": "string" },
+                "name": { "type": "string", "description": "1..120 characters, unique" },
+                "code": { "type": "string" },
+                "buildingId": { "type": "string", "description": "An existing building, or \"\" for none" },
+                "active": { "type": "boolean" }
+              }
+            }
+          }
+        }
+      },
+      "LineUpdate": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "properties": {
+                "name": { "type": "string", "description": "1..120 characters, unique" },
+                "code": { "type": "string" },
+                "buildingId": { "type": "string", "description": "An existing building, or \"\" for none" },
+                "active": { "type": "boolean" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "responses": {
+      "Unauthorized": {
+        "description": "Not signed in: no valid session token or API key",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+      },
+      "Forbidden": {
+        "description": "The caller lacks the permission x-permission names",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+      },
+      "UsersGone": {
+        "description": "Gone since 2026-10-14, to every method and every caller, before anything is read or changed: people - accounts, roles, permissions and passwords - are managed in People & Competence (/_pcm/). The answer names it: {use: \"/_pcm/\", replacements: {people: \"/_pcm/people.php\", roles: \"/_pcm/roles.php\"}}",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+      },
+      "WebhookRule": {
+        "description": "The check of the Integrations page (/_ppcl/integrations.php) refused it - the same functions, with the page's message; nothing is stored. field \"events\": a name the module does not send (named in event), or an empty list. field \"url\", with reason: url (not a full http(s) address), url_credentials (a user name or password in it), url_host (a host written in a way that is refused, e.g. a bare number), url_resolve (the host does not resolve), url_private (it resolves to a loopback, private, link-local, CGNAT, multicast or reserved address).",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+      },
+      "NotFound": {
+        "description": "No such item",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+      },
+      "StructureBadRequest": {
+        "description": "A field is missing or malformed: type or id missing, no field to update, a name that is not 1..120 characters, an id that is not 1-64 of A-Z a-z 0-9 _ -, active not a boolean",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+      },
+      "StructureConflict": {
+        "description": "It conflicts with what is stored: a taken id or sibling name, or a move into another building while a configuration in the moved subtree runs on a line of the building it leaves",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+      },
+      "StructureParent": {
+        "description": "The parent (buildingId, projectId, familyId, productId) or templateId names nothing of the right type",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+      },
+      "StructureInUse": {
+        "description": "It is in use: items under it (the API deletes one item at a time), records that name it, a line assigned or named by records",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+      }
+    }
+  },
+  "security": [{ "BearerSession": [] }, { "PpclSessionHeader": [] }, { "ApiKeyHeader": [] }],
+  "paths": {
+    "/": {
+      "get": {
+        "summary": "API discovery: name, version, auth hints, the resource list",
+        "x-permission": "public",
+        "security": [],
+        "responses": { "200": { "description": "Resource index" } }
+      }
+    },
+    "/openapi.json": {
+      "get": {
+        "summary": "This OpenAPI document",
+        "x-permission": "public",
+        "security": [],
+        "responses": { "200": { "description": "OpenAPI 3.0 JSON" } }
+      }
+    },
+    "/health": {
+      "get": {
+        "summary": "Health",
+        "tags": ["Admin"],
+        "x-permission": "public; the detail (database, record counter, row counts) needs ppcl.view or a call from the server itself",
+        "security": [],
+        "responses": {
+          "200": { "description": "{ok: true, api, serverTime} (+ database, meta, counts with the detail)" },
+          "503": {
+            "description": "The database cannot be reached: Database unavailable (the gateway's own check), or ppcl health check failed (the module's)",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/auth/login": {
+      "post": {
+        "summary": "Sign in: a session token for 12 hours",
+        "tags": ["Auth"],
+        "x-permission": "public (a plant account)",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["username", "password"],
+                "properties": { "username": { "type": "string" }, "password": { "type": "string" } }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "{token, expiresAt, user}" },
+          "400": {
+            "description": "Username and password required",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": {
+            "description": "Invalid username or password",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "403": {
+            "description": "The account must change its password or answer its picture passcode first ({redirect}); no token is issued",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "429": {
+            "description": "Too many failed sign-ins from this address",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/auth/logout": {
+      "post": {
+        "summary": "End the session token sent",
+        "tags": ["Auth"],
+        "x-permission": "the token being ended",
+        "responses": { "200": { "description": "Logged out" } }
+      }
+    },
+    "/auth/password": {
+      "post": {
+        "summary": "Change your own password",
+        "tags": ["Auth"],
+        "x-permission": "signed in (a person)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["currentPassword", "newPassword"],
+                "properties": {
+                  "currentPassword": { "type": "string" },
+                  "newPassword": { "type": "string", "description": "At least 4 characters" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Password updated: the person's one plant password" },
+          "400": {
+            "description": "New password shorter than 4 characters",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": {
+            "description": "Current password is incorrect (throttled like a sign-in)",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      },
+      "put": {
+        "summary": "Change your own password (alias)",
+        "tags": ["Auth"],
+        "x-permission": "signed in (a person)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["currentPassword", "newPassword"],
+                "properties": {
+                  "currentPassword": { "type": "string" },
+                  "newPassword": { "type": "string", "description": "At least 4 characters" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Password updated: the person's one plant password" },
+          "400": {
+            "description": "New password shorter than 4 characters",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": {
+            "description": "Current password is incorrect (throttled like a sign-in)",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      },
+      "patch": {
+        "summary": "Change your own password (alias)",
+        "tags": ["Auth"],
+        "x-permission": "signed in (a person)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["currentPassword", "newPassword"],
+                "properties": {
+                  "currentPassword": { "type": "string" },
+                  "newPassword": { "type": "string", "description": "At least 4 characters" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Password updated: the person's one plant password" },
+          "400": {
+            "description": "New password shorter than 4 characters",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": {
+            "description": "Current password is incorrect (throttled like a sign-in)",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/auth/verify-approver": {
+      "post": {
+        "summary": "An engineer approves one out-of-limit value: a signed approval for the caller",
+        "tags": ["Auth"],
+        "x-permission": "signed in (the approval is issued to the caller); the engineer named needs ppcl.override.approve",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["username", "password", "processId", "paramId", "value"],
+                "properties": {
+                  "username": { "type": "string", "description": "The engineer" },
+                  "password": { "type": "string", "description": "The engineer's password" },
+                  "processId": { "type": "string" },
+                  "paramId": { "type": "string" },
+                  "value": { "description": "The out-of-limit value" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "{approver: {id, username, displayName, role}, approval}. The approval is bound to this caller, configuration, parameter and value (12.5 and \"12.50\" are the same), valid 12 hours, honoured only while the engineer is active and may still approve. Audited (override.approve)."
+          },
+          "400": {
+            "description": "Engineer username and password required",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": {
+            "description": "Not signed in; or wrong engineer credentials or no ppcl.override.approve (audited override.verify_fail)",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "422": {
+            "description": "processId, paramId or value missing; or the engineer is the caller",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "429": {
+            "description": "Too many failed checks from this address",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/auth/approvers": {
+      "get": {
+        "summary": "Who may approve out-of-limit values",
+        "tags": ["Auth"],
+        "x-permission": "signed in",
+        "responses": {
+          "200": {
+            "description": "{approvers: [{id, username, displayName}]}: active accounts holding ppcl.override.approve"
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" }
+        }
+      }
+    },
+    "/auth/me": {
+      "get": {
+        "summary": "Who am I",
+        "tags": ["Auth"],
+        "x-permission": "signed in",
+        "responses": {
+          "200": {
+            "description": "{user: {id, username, displayName, role (a label), permissions[], authType: cmms_session | session | api_key}}"
+          },
+          "401": {
+            "description": "Not logged in",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/auth": {
+      "get": {
+        "summary": "Who am I (alias of /auth/me)",
+        "tags": ["Auth"],
+        "x-permission": "signed in",
+        "responses": {
+          "200": {
+            "description": "{user: {id, username, displayName, role (a label), permissions[], authType: cmms_session | session | api_key}}"
+          },
+          "401": {
+            "description": "Not logged in",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/api-keys": {
+      "get": {
+        "summary": "List API keys (never the secret)",
+        "tags": ["Integrations"],
+        "x-permission": "ppcl.integrations (a person's token: a key never holds it)",
+        "responses": {
+          "200": {
+            "description": "{apiKeys: [{id, name, keyPrefix, permissions, active, createdAt, lastUsedAt, createdBy}], count}"
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      },
+      "post": {
+        "summary": "Create an API key; the key is in this answer only",
+        "tags": ["Integrations"],
+        "x-permission": "ppcl.integrations (a person's token: a key never holds it)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                  "name": { "type": "string" },
+                  "permissions": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "ppcl.* names; omitted or empty: ppcl.view, ppcl.execute, ppcl.records.view"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "{apiKey: {id, name, keyPrefix, key, permissions}, message}. Audited; announced as api_key.created."
+          },
+          "400": {
+            "description": "name required; permissions not a list of names; a list naming ppcl.integrations or ppcl.data",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      }
+    },
+    "/api-keys/{id}": {
+      "delete": {
+        "summary": "Delete an API key",
+        "tags": ["Integrations"],
+        "x-permission": "ppcl.integrations (a person's token: a key never holds it)",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "API key deleted (also when there was none; audited when there was)" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      },
+      "patch": {
+        "summary": "Rename, pause / resume or re-scope an API key",
+        "tags": ["Integrations"],
+        "x-permission": "ppcl.integrations (a person's token: a key never holds it)",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": { "type": "string" },
+                  "active": { "type": "boolean" },
+                  "permissions": { "type": "array", "items": { "type": "string" } }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "API key updated (audited)" },
+          "400": {
+            "description": "name empty; permissions refused as on create",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": {
+            "description": "API key not found",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      },
+      "put": {
+        "summary": "Update an API key (alias)",
+        "tags": ["Integrations"],
+        "x-permission": "ppcl.integrations (a person's token: a key never holds it)",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": { "type": "string" },
+                  "active": { "type": "boolean" },
+                  "permissions": { "type": "array", "items": { "type": "string" } }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "API key updated (audited)" },
+          "400": {
+            "description": "name empty; permissions refused as on create",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": {
+            "description": "API key not found",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/webhooks": {
+      "get": {
+        "summary": "List webhooks, the event catalog and (?deliveries=1) the last deliveries",
+        "tags": ["Integrations"],
+        "x-permission": "ppcl.integrations (a person's token)",
+        "parameters": [
+          {
+            "name": "deliveries",
+            "in": "query",
+            "schema": { "type": "string" },
+            "description": "Any value: include the last deliveries"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": { "type": "integer" },
+            "description": "Deliveries, 1..100 (30)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{webhooks: [{id, name, url, hasSecret, events, active, createdAt, lastFiredAt, lastStatusCode, lastError, createdBy}], count, eventCatalog[], deliveries[]}"
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      },
+      "post": {
+        "summary": "Create a webhook, or {action: \"test\"}",
+        "description": "The checks of the Integrations page (/_ppcl/integrations.php), through the same functions (inc/module_integrations.php): every event name must be one the module sends, or \"*\" for all of them, and there must be at least one; the address must be a full http(s) address without a user name and resolve to public addresses only. A refusal is 422 with the page's message, naming the event (event) or the reason (reason); nothing is stored. Webhooks stored before these checks are left as they are. Every delivery checks the address again and logs a refused one.",
+        "tags": ["Integrations"],
+        "x-permission": "ppcl.integrations (a person's token)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "description": "\"test\": send test.ping to the active webhooks instead of creating one"
+                  },
+                  "name": { "type": "string" },
+                  "url": {
+                    "type": "string",
+                    "description": "Required. A full http:// or https:// address, no user name or password, a host that resolves to public addresses only (422 naming the reason otherwise); checked again before every delivery"
+                  },
+                  "secret": {
+                    "type": "string",
+                    "description": "Optional: signs each delivery, X-PPCL-Signature: sha256=<hex HMAC-SHA256 of the raw body>"
+                  },
+                  "active": { "type": "boolean", "description": "Optional, default true; false creates it paused (checked all the same)" },
+                  "events": {
+                    "type": "array",
+                    "description": "The events to receive, at least one; [\"*\"] = all, and what is stored when events is left out. An unknown name or [] is 422; not a list is 400",
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "*",
+                        "record.created",
+                        "record.voided",
+                        "record.deleted",
+                        "entity.created",
+                        "entity.updated",
+                        "entity.deleted",
+                        "api_key.created",
+                        "attachment.created",
+                        "test.ping"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Test event dispatched: {result: {delivered, failed}}" },
+          "201": { "description": "{webhook: {id, name, url, events, active}}: the events as stored (\"*\" alone when it was among them); audited" },
+          "400": {
+            "description": "No url (Valid http(s) url required), or events that is not a list",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "422": { "$ref": "#/components/responses/WebhookRule" }
+        }
+      }
+    },
+    "/webhooks/{id}": {
+      "delete": {
+        "summary": "Delete a webhook and its delivery log",
+        "tags": ["Integrations"],
+        "x-permission": "ppcl.integrations (a person's token)",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "Webhook deleted (also when there was none; audited when there was)" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      },
+      "patch": {
+        "summary": "Update a webhook",
+        "tags": ["Integrations"],
+        "x-permission": "ppcl.integrations (a person's token)",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": { "type": "string" },
+                  "url": { "type": "string", "description": "Checked like a new one (422 naming the reason); left out: the stored address is kept as it is" },
+                  "active": { "type": "boolean", "description": "true on a paused webhook re-checks its stored address, as the Integrations page does (422)" },
+                  "secret": { "type": "string", "description": "\"\" removes it" },
+                  "events": { "type": "array", "items": { "type": "string" }, "description": "Checked like a new one: at least one, each one the module sends or \"*\" (422); left out: kept as stored" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "{message: \"Webhook updated\", webhook: {id, name, url, events, active}}; audited when something changed" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": {
+            "description": "Webhook not found",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "400": {
+            "description": "id required; url empty or not text; events not a list",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "422": { "$ref": "#/components/responses/WebhookRule" }
+        }
+      },
+      "put": {
+        "summary": "Update a webhook (alias)",
+        "tags": ["Integrations"],
+        "x-permission": "ppcl.integrations (a person's token)",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": { "type": "string" },
+                  "url": { "type": "string", "description": "Checked like a new one (422 naming the reason); left out: the stored address is kept as it is" },
+                  "active": { "type": "boolean", "description": "true on a paused webhook re-checks its stored address, as the Integrations page does (422)" },
+                  "secret": { "type": "string", "description": "\"\" removes it" },
+                  "events": { "type": "array", "items": { "type": "string" }, "description": "Checked like a new one: at least one, each one the module sends or \"*\" (422); left out: kept as stored" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "{message: \"Webhook updated\", webhook: {id, name, url, events, active}}; audited when something changed" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": {
+            "description": "Webhook not found",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "400": {
+            "description": "id required; url empty or not text; events not a list",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "422": { "$ref": "#/components/responses/WebhookRule" }
+        }
+      }
+    },
+    "/attachments": {
+      "get": {
+        "summary": "List the attachments of one item",
+        "tags": ["Attachments"],
+        "x-permission": "ppcl.records.view",
+        "parameters": [
+          { "name": "entityType", "in": "query", "schema": { "type": "string" }, "description": "e.g. record" },
+          { "name": "entityId", "in": "query", "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "{attachments: [{id, entityType, entityId, originalName, mime, sizeBytes, note, uploadedBy, uploadedByName, createdAt, url}], count}"
+          },
+          "400": {
+            "description": "entityType and entityId required",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      },
+      "post": {
+        "summary": "Upload an attachment (multipart/form-data)",
+        "description": "multipart/form-data with the fields file, entityType, entityId and note, as POST /api/ppcl/attachments.php takes it. The gateway passes the file and the fields on unchanged and the module endpoint decides: the permission, the type by extension (jpg, jpeg, png, gif, webp, pdf, txt, csv), at most 8 MB, entityType / entityId at most 64 characters, note at most 500. The gateway refuses only what it cannot pass on: 413, and 400 for a field carrying several files or an upload that broke off. A record's attachments (entityType \"record\") are removed with the record when it is deleted for good.",
+        "tags": ["Attachments"],
+        "x-permission": "ppcl.execute",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": ["file", "entityType", "entityId"],
+                "properties": {
+                  "file": { "type": "string", "format": "binary", "description": "One file; its type is decided by its extension" },
+                  "entityType": { "type": "string", "description": "e.g. record (it must name a record that exists: 404) or oos; at most 64 characters" },
+                  "entityId": { "type": "string", "description": "At most 64 characters" },
+                  "note": { "type": "string", "description": "Optional, at most 500 characters" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "{attachment: {id, entityType, entityId, originalName, mime, sizeBytes, note, url}}; announced as attachment.created"
+          },
+          "400": {
+            "description": "entityType / entityId missing or over 64 characters, note over 500, no file (field \"file\" - a JSON body carries none), upload failed, over 8 MB, type not allowed; at the gateway: a field carrying several files",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "413": {
+            "description": "Larger than the server accepts (post_max_size / upload_max_filesize): nothing was passed on",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": {
+            "description": "entityType \"record\" names a record that does not exist",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "503": {
+            "description": "Attachment storage is not protected (uploads/ppcl/.htaccess missing): nothing was stored",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete an attachment, row and file (body {id} or ?id=)",
+        "description": "Only the account or key that uploaded it, and never an attachment of a registered record: entity type record, or any type whose entityId is a record id - those go only with the record's permanent delete or a delete on the PPCL data page. Audited (attachment.delete, with its name, size and entity).",
+        "tags": ["Attachments"],
+        "x-permission": "ppcl.execute, and the uploader only",
+        "parameters": [{ "name": "id", "in": "query", "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "{message: \"Attachment deleted\", by}" },
+          "400": {
+            "description": "id required (none, or not a string)",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": {
+            "description": "No ppcl.execute; or not the uploader (an attachment with no uploader recorded cannot be deleted here at all)",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": {
+            "description": "An attachment of a registered record: it is removed only together with the record, or by a delete on the PPCL data page",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/attachments/{id}": {
+      "get": {
+        "summary": "Download an attachment",
+        "tags": ["Attachments"],
+        "x-permission": "ppcl.records.view; ppcl.execute is enough for an attachment of a record",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": {
+            "description": "The file, passed on as the module endpoint sends it. Content-Type from the stored extension (never sniffed), X-Content-Type-Options: nosniff, Content-Security-Policy: sandbox; default-src 'none'. Images inline; PDF, text and CSV as a download (Content-Disposition: attachment)."
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": {
+            "description": "No ppcl.records.view (with ppcl.execute only: not an attachment of a record)",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "404": {
+            "description": "Not found, or the file is missing on disk",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete an attachment, row and file",
+        "description": "Only the account or key that uploaded it, and never an attachment of a registered record: entity type record, or any type whose entityId is a record id - those go only with the record's permanent delete or a delete on the PPCL data page. Audited (attachment.delete, with its name, size and entity).",
+        "tags": ["Attachments"],
+        "x-permission": "ppcl.execute, and the uploader only",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "{message: \"Attachment deleted\", by}" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": {
+            "description": "No ppcl.execute; or not the uploader (an attachment with no uploader recorded cannot be deleted here at all)",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": {
+            "description": "An attachment of a registered record: it is removed only together with the record, or by a delete on the PPCL data page",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/entities": {
+      "get": {
+        "summary": "The items of one type, or one item (?type=&id=); without type: the types",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.view",
+        "parameters": [
+          {
+            "name": "type",
+            "in": "query",
+            "schema": { "type": "string", "enum": ["buildings", "projects", "families", "products", "processes", "lines"] }
+          },
+          { "name": "id", "in": "query", "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "{<list>: [...], count, type} | {<item>: {...}} | {types, hint}" },
+          "400": {
+            "description": "Invalid type",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      },
+      "post": {
+        "summary": "Create one item of {type}",
+        "description": "The same fields and rules as POST /buildings, /projects, /families, /products, /processes, /lines.",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.config.edit",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["type", "name"],
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": ["buildings", "projects", "families", "products", "processes", "lines"]
+                  },
+                  "id": { "type": "string" },
+                  "name": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": { "description": "{<item>: {...}} as stored" },
+          "400": { "$ref": "#/components/responses/StructureBadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/StructureConflict" },
+          "422": { "$ref": "#/components/responses/StructureParent" }
+        }
+      },
+      "put": {
+        "summary": "Update one item of {type} (id in the body)",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.config.edit",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["type", "id"],
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": ["buildings", "projects", "families", "products", "processes", "lines"]
+                  },
+                  "id": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "{<item>: {...}} as stored" },
+          "400": { "$ref": "#/components/responses/StructureBadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/StructureConflict" },
+          "422": { "$ref": "#/components/responses/StructureParent" }
+        }
+      },
+      "patch": {
+        "summary": "Update one item of {type} (id in the body)",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.config.edit",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["type", "id"],
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": ["buildings", "projects", "families", "products", "processes", "lines"]
+                  },
+                  "id": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "{<item>: {...}} as stored" },
+          "400": { "$ref": "#/components/responses/StructureBadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/StructureConflict" },
+          "422": { "$ref": "#/components/responses/StructureParent" }
+        }
+      },
+      "delete": {
+        "summary": "Delete one item of {type} (body {type, id} or ?type=&id=)",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.config.delete",
+        "parameters": [
+          {
+            "name": "type",
+            "in": "query",
+            "schema": { "type": "string", "enum": ["buildings", "projects", "families", "products", "processes", "lines"] }
+          },
+          { "name": "id", "in": "query", "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "{message: \"Deleted\", type, id}" },
+          "400": { "$ref": "#/components/responses/StructureBadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/StructureInUse" }
+        }
+      }
+    },
+    "/analytics": {
+      "get": {
+        "summary": "Register figures (default view: dashboard)",
+        "tags": ["Analytics"],
+        "x-permission": "ppcl.records.view",
+        "parameters": [
+          {
+            "name": "view",
+            "in": "query",
+            "schema": { "type": "string", "enum": ["dashboard", "oos", "trends", "by-line", "by-process"] }
+          },
+          { "name": "from", "in": "query", "schema": { "type": "string" }, "description": "Y-m-d or ISO" },
+          { "name": "to", "in": "query", "schema": { "type": "string" }, "description": "Y-m-d or ISO" },
+          { "name": "lineId", "in": "query", "schema": { "type": "string" } },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": { "type": "integer" },
+            "description": "Records scanned, 1..500 (100)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{view, summary {recordsScanned, pass, fail, voided, oosFlags, passRatePct}, byDay | byLine | byProcess | recentOos, filters}"
+          },
+          "400": {
+            "description": "Unknown view",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      }
+    },
+    "/analytics/{view}": {
+      "get": {
+        "summary": "Register figures: dashboard | oos | trends | by-line | by-process",
+        "tags": ["Analytics"],
+        "x-permission": "ppcl.records.view",
+        "parameters": [
+          { "name": "view", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "from", "in": "query", "schema": { "type": "string" }, "description": "Y-m-d or ISO" },
+          { "name": "to", "in": "query", "schema": { "type": "string" }, "description": "Y-m-d or ISO" },
+          { "name": "lineId", "in": "query", "schema": { "type": "string" } },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": { "type": "integer" },
+            "description": "Records scanned, 1..500 (100)"
+          }
+        ],
+        "responses": {
+          "200": { "description": "As GET /analytics" },
+          "400": {
+            "description": "Unknown view",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      }
+    },
+    "/store": {
+      "get": {
+        "summary": "The whole configuration in one document (read only)",
+        "tags": ["Store"],
+        "x-permission": "ppcl.view",
+        "parameters": [
+          {
+            "name": "records",
+            "in": "query",
+            "schema": { "type": "string" },
+            "description": "1: include the register (at most 5000 records)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{store: {version: 2, meta, buildings, projects, productFamilies, products, processes, configTemplates, productionLines, records (?records=1, at most 5000), drafts (shared)}, serverTime, source}. processes[].pinned is always false: pins are personal since 2026-10-14 (the run page) and not part of the API."
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      },
+      "put": {
+        "summary": "Retired: the whole-configuration save",
+        "tags": ["Store"],
+        "x-permission": "none - refused to every caller",
+        "deprecated": true,
+        "responses": {
+          "410": {
+            "description": "Gone since 2026-10-14, to every caller, before anything is read or written. {message, replacements: {structure, records, drafts, parameters, templates, settings}, read}: write one item at a time - the structure and lines through /entities or /buildings, /projects, /families, /products, /processes, /lines; records through /records; drafts through /drafts; parameters, line assignment, templates and settings on the _ppcl/ pages.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      },
+      "post": {
+        "summary": "Retired: the whole-configuration save",
+        "tags": ["Store"],
+        "x-permission": "none - refused to every caller",
+        "deprecated": true,
+        "responses": {
+          "410": {
+            "description": "Gone since 2026-10-14, to every caller, before anything is read or written. {message, replacements: {structure, records, drafts, parameters, templates, settings}, read}: write one item at a time - the structure and lines through /entities or /buildings, /projects, /families, /products, /processes, /lines; records through /records; drafts through /drafts; parameters, line assignment, templates and settings on the _ppcl/ pages.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      },
+      "patch": {
+        "summary": "Retired: the whole-configuration save",
+        "tags": ["Store"],
+        "x-permission": "none - refused to every caller",
+        "deprecated": true,
+        "responses": {
+          "410": {
+            "description": "Gone since 2026-10-14, to every caller, before anything is read or written. {message, replacements: {structure, records, drafts, parameters, templates, settings}, read}: write one item at a time - the structure and lines through /entities or /buildings, /projects, /families, /products, /processes, /lines; records through /records; drafts through /drafts; parameters, line assignment, templates and settings on the _ppcl/ pages.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/buildings": {
+      "get": {
+        "summary": "List the buildings, or one with ?id=",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.view",
+        "parameters": [{ "name": "id", "in": "query", "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "{buildings: [...], count, type}; with ?id= {building: {...}}" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      },
+      "post": {
+        "summary": "Create a building",
+        "description": "The rules of the Structure / Production lines pages (inc/ppcl_structure.php). Audited; announced as entity.created.",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.config.edit",
+        "requestBody": { "$ref": "#/components/requestBodies/BuildingCreate" },
+        "responses": {
+          "201": { "description": "{building: {...}} as stored" },
+          "400": { "$ref": "#/components/responses/StructureBadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/StructureConflict" },
+          "422": { "$ref": "#/components/responses/StructureParent" }
+        }
+      },
+      "put": {
+        "summary": "Update a building (id in the body)",
+        "description": "Only the fields sent change; a new parent is a move. Audited; announced as entity.updated.",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.config.edit",
+        "requestBody": { "$ref": "#/components/requestBodies/BuildingUpdateById" },
+        "responses": {
+          "200": { "description": "{building: {...}} as stored" },
+          "400": { "$ref": "#/components/responses/StructureBadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/StructureConflict" },
+          "422": { "$ref": "#/components/responses/StructureParent" }
+        }
+      },
+      "patch": {
+        "summary": "Update a building (id in the body)",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.config.edit",
+        "requestBody": { "$ref": "#/components/requestBodies/BuildingUpdateById" },
+        "responses": {
+          "200": { "description": "{building: {...}} as stored" },
+          "400": { "$ref": "#/components/responses/StructureBadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/StructureConflict" },
+          "422": { "$ref": "#/components/responses/StructureParent" }
+        }
+      },
+      "delete": {
+        "summary": "Delete a building (body {id} or ?id=)",
+        "description": "One item at a time. Audited; announced as entity.deleted.",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.config.delete",
+        "parameters": [{ "name": "id", "in": "query", "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "{message: \"Deleted\", type, id}" },
+          "400": { "$ref": "#/components/responses/StructureBadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/StructureInUse" }
+        }
+      }
+    },
+    "/buildings/{id}": {
+      "get": {
+        "summary": "One building",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.view",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "{building: {...}}" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      },
+      "put": {
+        "summary": "Update a building",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.config.edit",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": { "$ref": "#/components/requestBodies/BuildingUpdate" },
+        "responses": {
+          "200": { "description": "{building: {...}} as stored" },
+          "400": { "$ref": "#/components/responses/StructureBadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/StructureConflict" },
+          "422": { "$ref": "#/components/responses/StructureParent" }
+        }
+      },
+      "patch": {
+        "summary": "Update a building",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.config.edit",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": { "$ref": "#/components/requestBodies/BuildingUpdate" },
+        "responses": {
+          "200": { "description": "{building: {...}} as stored" },
+          "400": { "$ref": "#/components/responses/StructureBadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/StructureConflict" },
+          "422": { "$ref": "#/components/responses/StructureParent" }
+        }
+      },
+      "delete": {
+        "summary": "Delete a building",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.config.delete",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "{message: \"Deleted\", type, id}" },
+          "400": { "$ref": "#/components/responses/StructureBadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/StructureInUse" }
+        }
+      }
+    },
+    "/projects": {
+      "get": {
+        "summary": "List the projects, or one with ?id=",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.view",
+        "parameters": [{ "name": "id", "in": "query", "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "{projects: [...], count, type}; with ?id= {project: {...}}" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      },
+      "post": {
+        "summary": "Create a project",
+        "description": "The rules of the Structure / Production lines pages (inc/ppcl_structure.php). Audited; announced as entity.created.",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.config.edit",
+        "requestBody": { "$ref": "#/components/requestBodies/ProjectCreate" },
+        "responses": {
+          "201": { "description": "{project: {...}} as stored" },
+          "400": { "$ref": "#/components/responses/StructureBadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/StructureConflict" },
+          "422": { "$ref": "#/components/responses/StructureParent" }
+        }
+      },
+      "put": {
+        "summary": "Update a project (id in the body)",
+        "description": "Only the fields sent change; a new parent is a move. Audited; announced as entity.updated.",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.config.edit",
+        "requestBody": { "$ref": "#/components/requestBodies/ProjectUpdateById" },
+        "responses": {
+          "200": { "description": "{project: {...}} as stored" },
+          "400": { "$ref": "#/components/responses/StructureBadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/StructureConflict" },
+          "422": { "$ref": "#/components/responses/StructureParent" }
+        }
+      },
+      "patch": {
+        "summary": "Update a project (id in the body)",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.config.edit",
+        "requestBody": { "$ref": "#/components/requestBodies/ProjectUpdateById" },
+        "responses": {
+          "200": { "description": "{project: {...}} as stored" },
+          "400": { "$ref": "#/components/responses/StructureBadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/StructureConflict" },
+          "422": { "$ref": "#/components/responses/StructureParent" }
+        }
+      },
+      "delete": {
+        "summary": "Delete a project (body {id} or ?id=)",
+        "description": "One item at a time. Audited; announced as entity.deleted.",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.config.delete",
+        "parameters": [{ "name": "id", "in": "query", "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "{message: \"Deleted\", type, id}" },
+          "400": { "$ref": "#/components/responses/StructureBadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/StructureInUse" }
+        }
+      }
+    },
+    "/projects/{id}": {
+      "get": {
+        "summary": "One project",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.view",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "{project: {...}}" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      },
+      "put": {
+        "summary": "Update a project",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.config.edit",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": { "$ref": "#/components/requestBodies/ProjectUpdate" },
+        "responses": {
+          "200": { "description": "{project: {...}} as stored" },
+          "400": { "$ref": "#/components/responses/StructureBadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/StructureConflict" },
+          "422": { "$ref": "#/components/responses/StructureParent" }
+        }
+      },
+      "patch": {
+        "summary": "Update a project",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.config.edit",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": { "$ref": "#/components/requestBodies/ProjectUpdate" },
+        "responses": {
+          "200": { "description": "{project: {...}} as stored" },
+          "400": { "$ref": "#/components/responses/StructureBadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/StructureConflict" },
+          "422": { "$ref": "#/components/responses/StructureParent" }
+        }
+      },
+      "delete": {
+        "summary": "Delete a project",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.config.delete",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "{message: \"Deleted\", type, id}" },
+          "400": { "$ref": "#/components/responses/StructureBadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/StructureInUse" }
+        }
+      }
+    },
+    "/families": {
+      "get": {
+        "summary": "List the families, or one with ?id=",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.view",
+        "parameters": [{ "name": "id", "in": "query", "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "{families: [...], count, type}; with ?id= {family: {...}}" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      },
+      "post": {
+        "summary": "Create a product family",
+        "description": "The rules of the Structure / Production lines pages (inc/ppcl_structure.php). Audited; announced as entity.created.",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.config.edit",
+        "requestBody": { "$ref": "#/components/requestBodies/FamilyCreate" },
+        "responses": {
+          "201": { "description": "{family: {...}} as stored" },
+          "400": { "$ref": "#/components/responses/StructureBadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/StructureConflict" },
+          "422": { "$ref": "#/components/responses/StructureParent" }
+        }
+      },
+      "put": {
+        "summary": "Update a product family (id in the body)",
+        "description": "Only the fields sent change; a new parent is a move. Audited; announced as entity.updated.",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.config.edit",
+        "requestBody": { "$ref": "#/components/requestBodies/FamilyUpdateById" },
+        "responses": {
+          "200": { "description": "{family: {...}} as stored" },
+          "400": { "$ref": "#/components/responses/StructureBadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/StructureConflict" },
+          "422": { "$ref": "#/components/responses/StructureParent" }
+        }
+      },
+      "patch": {
+        "summary": "Update a product family (id in the body)",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.config.edit",
+        "requestBody": { "$ref": "#/components/requestBodies/FamilyUpdateById" },
+        "responses": {
+          "200": { "description": "{family: {...}} as stored" },
+          "400": { "$ref": "#/components/responses/StructureBadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/StructureConflict" },
+          "422": { "$ref": "#/components/responses/StructureParent" }
+        }
+      },
+      "delete": {
+        "summary": "Delete a product family (body {id} or ?id=)",
+        "description": "One item at a time. Audited; announced as entity.deleted.",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.config.delete",
+        "parameters": [{ "name": "id", "in": "query", "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "{message: \"Deleted\", type, id}" },
+          "400": { "$ref": "#/components/responses/StructureBadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/StructureInUse" }
+        }
+      }
+    },
+    "/families/{id}": {
+      "get": {
+        "summary": "One product family",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.view",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "{family: {...}}" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      },
+      "put": {
+        "summary": "Update a product family",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.config.edit",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": { "$ref": "#/components/requestBodies/FamilyUpdate" },
+        "responses": {
+          "200": { "description": "{family: {...}} as stored" },
+          "400": { "$ref": "#/components/responses/StructureBadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/StructureConflict" },
+          "422": { "$ref": "#/components/responses/StructureParent" }
+        }
+      },
+      "patch": {
+        "summary": "Update a product family",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.config.edit",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": { "$ref": "#/components/requestBodies/FamilyUpdate" },
+        "responses": {
+          "200": { "description": "{family: {...}} as stored" },
+          "400": { "$ref": "#/components/responses/StructureBadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/StructureConflict" },
+          "422": { "$ref": "#/components/responses/StructureParent" }
+        }
+      },
+      "delete": {
+        "summary": "Delete a product family",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.config.delete",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "{message: \"Deleted\", type, id}" },
+          "400": { "$ref": "#/components/responses/StructureBadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/StructureInUse" }
+        }
+      }
+    },
+    "/products": {
+      "get": {
+        "summary": "List the products, or one with ?id=",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.view",
+        "parameters": [{ "name": "id", "in": "query", "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "{products: [...], count, type}; with ?id= {product: {...}}" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      },
+      "post": {
+        "summary": "Create a product",
+        "description": "The rules of the Structure / Production lines pages (inc/ppcl_structure.php). Audited; announced as entity.created.",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.config.edit",
+        "requestBody": { "$ref": "#/components/requestBodies/ProductCreate" },
+        "responses": {
+          "201": { "description": "{product: {...}} as stored" },
+          "400": { "$ref": "#/components/responses/StructureBadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/StructureConflict" },
+          "422": { "$ref": "#/components/responses/StructureParent" }
+        }
+      },
+      "put": {
+        "summary": "Update a product (id in the body)",
+        "description": "Only the fields sent change; a new parent is a move. Audited; announced as entity.updated.",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.config.edit",
+        "requestBody": { "$ref": "#/components/requestBodies/ProductUpdateById" },
+        "responses": {
+          "200": { "description": "{product: {...}} as stored" },
+          "400": { "$ref": "#/components/responses/StructureBadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/StructureConflict" },
+          "422": { "$ref": "#/components/responses/StructureParent" }
+        }
+      },
+      "patch": {
+        "summary": "Update a product (id in the body)",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.config.edit",
+        "requestBody": { "$ref": "#/components/requestBodies/ProductUpdateById" },
+        "responses": {
+          "200": { "description": "{product: {...}} as stored" },
+          "400": { "$ref": "#/components/responses/StructureBadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/StructureConflict" },
+          "422": { "$ref": "#/components/responses/StructureParent" }
+        }
+      },
+      "delete": {
+        "summary": "Delete a product (body {id} or ?id=)",
+        "description": "One item at a time. Audited; announced as entity.deleted.",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.config.delete",
+        "parameters": [{ "name": "id", "in": "query", "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "{message: \"Deleted\", type, id}" },
+          "400": { "$ref": "#/components/responses/StructureBadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/StructureInUse" }
+        }
+      }
+    },
+    "/products/{id}": {
+      "get": {
+        "summary": "One product",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.view",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "{product: {...}}" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      },
+      "put": {
+        "summary": "Update a product",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.config.edit",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": { "$ref": "#/components/requestBodies/ProductUpdate" },
+        "responses": {
+          "200": { "description": "{product: {...}} as stored" },
+          "400": { "$ref": "#/components/responses/StructureBadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/StructureConflict" },
+          "422": { "$ref": "#/components/responses/StructureParent" }
+        }
+      },
+      "patch": {
+        "summary": "Update a product",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.config.edit",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": { "$ref": "#/components/requestBodies/ProductUpdate" },
+        "responses": {
+          "200": { "description": "{product: {...}} as stored" },
+          "400": { "$ref": "#/components/responses/StructureBadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/StructureConflict" },
+          "422": { "$ref": "#/components/responses/StructureParent" }
+        }
+      },
+      "delete": {
+        "summary": "Delete a product",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.config.delete",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "{message: \"Deleted\", type, id}" },
+          "400": { "$ref": "#/components/responses/StructureBadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/StructureInUse" }
+        }
+      }
+    },
+    "/processes": {
+      "get": {
+        "summary": "List the processes, or one with ?id=",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.view",
+        "parameters": [{ "name": "id", "in": "query", "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "{processes: [...], count, type}; with ?id= {process: {...}}" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      },
+      "post": {
+        "summary": "Create a configuration",
+        "description": "The rules of the Structure / Production lines pages (inc/ppcl_structure.php). Audited; announced as entity.created.",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.config.edit",
+        "requestBody": { "$ref": "#/components/requestBodies/ProcessCreate" },
+        "responses": {
+          "201": { "description": "{process: {...}} as stored" },
+          "400": { "$ref": "#/components/responses/StructureBadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/StructureConflict" },
+          "422": { "$ref": "#/components/responses/StructureParent" }
+        }
+      },
+      "put": {
+        "summary": "Update a configuration (id in the body)",
+        "description": "Only the fields sent change; a new parent is a move. Audited; announced as entity.updated.",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.config.edit",
+        "requestBody": { "$ref": "#/components/requestBodies/ProcessUpdateById" },
+        "responses": {
+          "200": { "description": "{process: {...}} as stored" },
+          "400": { "$ref": "#/components/responses/StructureBadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/StructureConflict" },
+          "422": { "$ref": "#/components/responses/StructureParent" }
+        }
+      },
+      "patch": {
+        "summary": "Update a configuration (id in the body)",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.config.edit",
+        "requestBody": { "$ref": "#/components/requestBodies/ProcessUpdateById" },
+        "responses": {
+          "200": { "description": "{process: {...}} as stored" },
+          "400": { "$ref": "#/components/responses/StructureBadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/StructureConflict" },
+          "422": { "$ref": "#/components/responses/StructureParent" }
+        }
+      },
+      "delete": {
+        "summary": "Delete a configuration (body {id} or ?id=)",
+        "description": "One item at a time. Audited; announced as entity.deleted.",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.config.delete",
+        "parameters": [{ "name": "id", "in": "query", "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "{message: \"Deleted\", type, id}" },
+          "400": { "$ref": "#/components/responses/StructureBadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/StructureInUse" }
+        }
+      }
+    },
+    "/processes/{id}": {
+      "get": {
+        "summary": "One configuration",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.view",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "{process: {...}}" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      },
+      "put": {
+        "summary": "Update a configuration",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.config.edit",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": { "$ref": "#/components/requestBodies/ProcessUpdate" },
+        "responses": {
+          "200": { "description": "{process: {...}} as stored" },
+          "400": { "$ref": "#/components/responses/StructureBadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/StructureConflict" },
+          "422": { "$ref": "#/components/responses/StructureParent" }
+        }
+      },
+      "patch": {
+        "summary": "Update a configuration",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.config.edit",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": { "$ref": "#/components/requestBodies/ProcessUpdate" },
+        "responses": {
+          "200": { "description": "{process: {...}} as stored" },
+          "400": { "$ref": "#/components/responses/StructureBadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/StructureConflict" },
+          "422": { "$ref": "#/components/responses/StructureParent" }
+        }
+      },
+      "delete": {
+        "summary": "Delete a configuration",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.config.delete",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "{message: \"Deleted\", type, id}" },
+          "400": { "$ref": "#/components/responses/StructureBadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/StructureInUse" }
+        }
+      }
+    },
+    "/lines": {
+      "get": {
+        "summary": "List the lines, or one with ?id=",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.view",
+        "parameters": [{ "name": "id", "in": "query", "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "{productionLines: [...], count, type}; with ?id= {productionLine: {...}}" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      },
+      "post": {
+        "summary": "Create a production line",
+        "description": "The rules of the Structure / Production lines pages (inc/ppcl_structure.php). Audited; announced as entity.created.",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.config.edit",
+        "requestBody": { "$ref": "#/components/requestBodies/LineCreate" },
+        "responses": {
+          "201": { "description": "{productionLine: {...}} as stored" },
+          "400": { "$ref": "#/components/responses/StructureBadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/StructureConflict" },
+          "422": { "$ref": "#/components/responses/StructureParent" }
+        }
+      },
+      "put": {
+        "summary": "Update a production line (id in the body)",
+        "description": "Only the fields sent change; a new parent is a move. Audited; announced as entity.updated.",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.config.edit",
+        "requestBody": { "$ref": "#/components/requestBodies/LineUpdateById" },
+        "responses": {
+          "200": { "description": "{productionLine: {...}} as stored" },
+          "400": { "$ref": "#/components/responses/StructureBadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/StructureConflict" },
+          "422": { "$ref": "#/components/responses/StructureParent" }
+        }
+      },
+      "patch": {
+        "summary": "Update a production line (id in the body)",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.config.edit",
+        "requestBody": { "$ref": "#/components/requestBodies/LineUpdateById" },
+        "responses": {
+          "200": { "description": "{productionLine: {...}} as stored" },
+          "400": { "$ref": "#/components/responses/StructureBadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/StructureConflict" },
+          "422": { "$ref": "#/components/responses/StructureParent" }
+        }
+      },
+      "delete": {
+        "summary": "Delete a production line (body {id} or ?id=)",
+        "description": "One item at a time. Audited; announced as entity.deleted.",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.config.delete",
+        "parameters": [{ "name": "id", "in": "query", "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "{message: \"Deleted\", type, id}" },
+          "400": { "$ref": "#/components/responses/StructureBadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/StructureInUse" }
+        }
+      }
+    },
+    "/lines/{id}": {
+      "get": {
+        "summary": "One production line",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.view",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "{productionLine: {...}}" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      },
+      "put": {
+        "summary": "Update a production line",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.config.edit",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": { "$ref": "#/components/requestBodies/LineUpdate" },
+        "responses": {
+          "200": { "description": "{productionLine: {...}} as stored" },
+          "400": { "$ref": "#/components/responses/StructureBadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/StructureConflict" },
+          "422": { "$ref": "#/components/responses/StructureParent" }
+        }
+      },
+      "patch": {
+        "summary": "Update a production line",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.config.edit",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": { "$ref": "#/components/requestBodies/LineUpdate" },
+        "responses": {
+          "200": { "description": "{productionLine: {...}} as stored" },
+          "400": { "$ref": "#/components/responses/StructureBadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/StructureConflict" },
+          "422": { "$ref": "#/components/responses/StructureParent" }
+        }
+      },
+      "delete": {
+        "summary": "Delete a production line",
+        "tags": ["Structure"],
+        "x-permission": "ppcl.config.delete",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "{message: \"Deleted\", type, id}" },
+          "400": { "$ref": "#/components/responses/StructureBadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/StructureInUse" }
+        }
+      }
+    },
+    "/records": {
+      "get": {
+        "summary": "The register, newest first",
+        "tags": ["Records"],
+        "x-permission": "ppcl.records.view or ppcl.execute",
+        "parameters": [
+          { "name": "q", "in": "query", "schema": { "type": "string" }, "description": "Text anywhere in the record" },
+          { "name": "status", "in": "query", "schema": { "type": "string", "enum": ["PASS", "FAIL", "N/A"] } },
+          { "name": "lineId", "in": "query", "schema": { "type": "string" } },
+          {
+            "name": "from",
+            "in": "query",
+            "schema": { "type": "string" },
+            "description": "Completed at or after (Y-m-d or ISO)"
+          },
+          { "name": "to", "in": "query", "schema": { "type": "string" }, "description": "Completed at or before" },
+          {
+            "name": "includeVoided",
+            "in": "query",
+            "schema": { "type": "string" },
+            "description": "1: include voided records"
+          },
+          { "name": "limit", "in": "query", "schema": { "type": "integer" }, "description": "1..5000 (1000)" }
+        ],
+        "responses": {
+          "200": { "description": "{records: [<record>], count}" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      },
+      "post": {
+        "summary": "Register a complete checklist (the device API, decided by the server)",
+        "description": "Decided like the run page (/_ppcl/execute.php): the server checks the configuration and its line, judges every reading (PASS / FAIL / N/A, per-line limits applied), requires a valid engineer approval for every out-of-limit value, numbers the record under a lock and stamps filled-by / registered-by from the authenticated caller. Signatures are mandated or not used at all (OP-12): a set whose \"must sign\" tick is set needs the drawing of the person filling it in (setSignatures) and of every engineer who approved a value in it (approverSignatures); the record needs the sign-off drawing (signature) when the configuration's \"sign off the record\" tick is set. A drawing sent for an unticked set is not read. Each drawing is kept with the signer's name and the server's time. A registration above the configuration's daily limit (its must-check schedule x its allowance, 1-10, default 2; no schedule, no limit) is accepted and flagged (overRate).",
+        "tags": ["Records"],
+        "x-permission": "ppcl.execute (a person, or an API key: the device's own identity)",
+        "requestBody": {
+          "required": true,
+          "description": "What was MEASURED; the server decides the rest. A status, record number, overall result, \"filled by\", \"registered by\" or approver the caller sends is not read. At most 1 MB (413).",
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "title": "Submission",
+                    "required": ["processId", "lineId", "readings", "meta"],
+                    "properties": {
+                      "processId": { "type": "string", "description": "The configuration (process) id" },
+                      "lineId": {
+                        "type": "string",
+                        "description": "The production line id: active, and assigned to the configuration"
+                      },
+                      "readings": {
+                        "type": "object",
+                        "description": "Keyed by set id ({\"<setId>\": {\"<paramId>\": reading}}) or by parameter id ({\"<paramId>\": reading}); a parameter that is in more than one set must be sent per set (422)",
+                        "additionalProperties": {
+                          "description": "A reading: {value, samples, comment}, or a bare value read as {value}. value: a number (or numeric text), text (at most 2000 characters), one of the options, a date / time, or for a checkbox true / 1 / \"on\" / \"yes\". samples: when the parameter takes n samples (n > 1, at most 20) - every sample within the limits, the value is their mean. comment: at most 500 characters."
+                        }
+                      },
+                      "approvals": {
+                        "type": "object",
+                        "description": "Per parameter id: the approval POST /auth/verify-approver issued, as text or {token, reason} (reason at most 200 characters). Needed for every out-of-limit value; an approved value stays FAIL.",
+                        "additionalProperties": { "description": "The approval text, or {token, reason}" }
+                      },
+                      "meta": {
+                        "type": "object",
+                        "required": ["batch", "startedAt", "completedAt"],
+                        "properties": {
+                          "batch": { "type": "string", "description": "Batch / lot, at most 100 characters" },
+                          "shift": {
+                            "type": "string",
+                            "description": "One of the configuration's shifts (Day, Evening, Night, A, B, C when it names none); required when it is checked per shift"
+                          },
+                          "notes": { "type": "string", "description": "At most 2000 characters" },
+                          "reaction": {
+                            "type": "string",
+                            "description": "The reaction note: required when any reading FAILs; at most 500 characters"
+                          },
+                          "startedAt": {
+                            "type": "string",
+                            "description": "ISO 8601 with an offset or Z, or the server's local Y-m-dTH:i"
+                          },
+                          "completedAt": {
+                            "type": "string",
+                            "description": "Not before startedAt, at most 5 minutes ahead of the server clock"
+                          }
+                        }
+                      },
+                      "signature": {
+                        "type": "string",
+                        "description": "The record's sign-off: a PNG data URL (data:image/png;base64,...) of at most 200 KB decoded; required when the configuration's \"sign off the record\" tick is set"
+                      },
+                      "setSignatures": {
+                        "type": "object",
+                        "description": "Per set id: the drawing (a PNG data URL of at most 200 KB) of the person filling the set in - the caller, a person or the API key. Required for every set whose \"must sign\" tick is set; one for an unticked set is not read. Not an object: 400; a set id the configuration does not have: 422",
+                        "additionalProperties": { "type": "string" }
+                      },
+                      "approverSignatures": {
+                        "type": "object",
+                        "description": "Per set id: the drawing of the engineer who approved an out-of-limit value in the set, or {\"<engineer username or user id>\": \"<drawing>\"} when several did. Required for every approving engineer of a set whose \"must sign\" tick is set. Not an object: 400; a set with no approval, an engineer who did not approve in it, or one drawing for several engineers: 422",
+                        "additionalProperties": { "description": "A PNG data URL, or {\"<engineer username or user id>\": \"<PNG data URL>\"}" }
+                      },
+                      "id": {
+                        "type": "string",
+                        "description": "Optional id of this submission (1-64 of A-Z a-z 0-9 . _ : -): the record id; a retry with an id already registered answers 409 with its recordNumber"
+                      },
+                      "configRevision": {
+                        "type": "integer",
+                        "description": "Optional: the revision the checklist was filled against; another revision answers 409"
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "title": "Studio record",
+                    "description": "The retired studio's shape, {\"record\": {...}} (the gateway also takes it bare). Read from it: hierarchy.processId, productionLineId, parameterResults[] (paramId, setId, value, samples, comment, limitOverride.approval, limitOverride.reason), batchOrLotNumber, shift, notes, reactionNote or correctiveAction, startedAt, timestamp or completedAt (completed), signature, setResults[].signature by setId (read when it is a valid PNG drawing), id, configRevision; setSignatures and approverSignatures as above.",
+                    "properties": { "record": { "type": "object" } }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Registered: {record, recordNumber, overallStatus, statuses: {<paramId>: PASS|FAIL|N/A}, message}. The record as the server decided it: id, recordNumber (PPCL-#####), startedAt, timestamp, createdAt, productionLineId / Name / Code, filledBy / filledByUserId / filledByUsername and registeredBy / registeredByUserId / registeredByUsername (the authenticated caller - a person, or the API key: username \"api:<key name>\"), batchOrLotNumber, shift, notes, reactionNote, overallStatus, locked, voided, configRevision, retentionYears, retentionUntil, hierarchy {building .. configuration ids and names}, setResults[] (setId, setName, order, overallStatus, filledBy, filledByUsername, signedAt - the time the set was signed, or completed when it carries no signature -, requireSignature, signature - the set's own drawing, or null -, parameterResults[], and approverSignatures[] {userId, username, displayName, signedAt, signature, paramIds} when an approving engineer signed), specificationSnapshot[], parameterResults[] (paramId, label, type, unit, min, max, step, sampleCount, samples, options, value, status, comment, setId, setName, lineOverrideApplied, limitOverride {approved, direction, value, min, max, approvedByUserId, approvedByUsername, approvedByDisplayName, approvedAt, reason, verifiedByServer} or null, history[] {event: reading|request|approve|reject|expire|withdraw, at, value, unit, ...} only for a value that was ever out of its limits, written by the server and never read from a request; historyMore), signature (the record's sign-off drawing, or null), overRate {flagged: true, count, expected, allowance, limit, day, mode} only when the registration is above the configuration's daily limit (accepted and flagged; audited record.over_rate), serverEvaluated: true, source: \"api\". Audited (record.register); announced as record.created."
+          },
+          "400": {
+            "description": "Malformed: processId or lineId missing, id or configRevision malformed, readings / approvals / meta / setSignatures / approverSignatures not an object, an approverSignatures entry that is neither a drawing nor {<engineer>: drawing}, a parameterResults entry without paramId",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": {
+            "description": "Not signed in; the message tells a device to send an API key (X-API-Key)",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "403": {
+            "description": "The account or key lacks ppcl.execute",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "404": {
+            "description": "Unknown configuration or production line",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "409": {
+            "description": "The line is not active, the configuration is not assigned to it or is at another revision than configRevision, the id is already registered (recordNumber in the answer), or the number was taken meanwhile",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "413": {
+            "description": "The body is larger than 1 MB",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "422": {
+            "description": "A rule: no readings, an unknown parameter, a parameter in several sets sent without its set, a reading the run page refuses (errors[]), an out-of-limit value without a valid approval (needApproval[]: paramId, label, value, min, max, unit, direction, setId, setName), a sign-off rule - batch, shift, times, reaction note (errors[]), parameterResults not a list, an approval reason over 200 characters. Signatures: a set id the configuration does not have; a drawing that is not a PNG data URL of at most 200 KB; an approverSignatures entry for a set without an engineer approval, or naming an engineer who did not approve in it; one drawing string for a set approved by several engineers; and every REQUIRED signature that is missing, named in ONE message (errors[]): \"Signatures missing: set “X” (the person filling it in); set “X” (engineer N); the record's sign-off. ...\"",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/records/{id}": {
+      "get": {
+        "summary": "One record by id or record number (voided included)",
+        "tags": ["Records"],
+        "x-permission": "ppcl.records.view or ppcl.execute",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" },
+            "description": "The record id (GET: or its recordNumber)"
+          }
+        ],
+        "responses": {
+          "200": { "description": "{record}" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": {
+            "description": "Record not found (the gateway searches the newest 5000 records)",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      },
+      "patch": {
+        "summary": "Void a record (action defaults to void)",
+        "tags": ["Records"],
+        "x-permission": "ppcl.records.void",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" },
+            "description": "The record id (GET: or its recordNumber)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["reason"],
+                "properties": {
+                  "action": { "type": "string", "description": "void (the default and the only action)" },
+                  "reason": { "type": "string", "description": "Required: 5-500 characters once white space is folded to single spaces" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Voided: {record, noteAdded: false, message: \"Record voided\"}. The record stays in the register marked void with the reason, the time and who voided it (voidedAt, voidReason, voidedByUserId, voidedByUsername, voidedByDisplayName); a PASS becomes a FAIL; audited (record.void); announced as record.voided. A record that is ALREADY void is not voided again: the void stays as it was and the reason is added to its void history as a note - {record, noteAdded: true, note: {id, note, by, byUsername, byName, byUserId, at}, voidNotes: [...], message}; audited (record.void_note), no webhook."
+          },
+          "400": {
+            "description": "Record id required; Void reason required (none, or only white space); Unknown action",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "422": {
+            "description": "The reason is shorter than 5 or longer than 500 characters (after white space is folded): nothing is stored",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": {
+            "description": "Missing ppcl.records.void (Supervisor and Admin by default)",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "404": {
+            "description": "Record not found",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      },
+      "put": {
+        "summary": "Void a record (alias)",
+        "tags": ["Records"],
+        "x-permission": "ppcl.records.void",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" },
+            "description": "The record id (GET: or its recordNumber)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["reason"],
+                "properties": {
+                  "action": { "type": "string", "description": "void (the default and the only action)" },
+                  "reason": { "type": "string", "description": "Required: 5-500 characters once white space is folded to single spaces" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Voided: {record, noteAdded: false, message: \"Record voided\"}. The record stays in the register marked void with the reason, the time and who voided it (voidedAt, voidReason, voidedByUserId, voidedByUsername, voidedByDisplayName); a PASS becomes a FAIL; audited (record.void); announced as record.voided. A record that is ALREADY void is not voided again: the void stays as it was and the reason is added to its void history as a note - {record, noteAdded: true, note: {id, note, by, byUsername, byName, byUserId, at}, voidNotes: [...], message}; audited (record.void_note), no webhook."
+          },
+          "400": {
+            "description": "Record id required; Void reason required (none, or only white space); Unknown action",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "422": {
+            "description": "The reason is shorter than 5 or longer than 500 characters (after white space is folded): nothing is stored",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": {
+            "description": "Missing ppcl.records.void (Supervisor and Admin by default)",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "404": {
+            "description": "Record not found",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete a voided record for good, with its attachments",
+        "tags": ["Records"],
+        "x-permission": "ppcl.data (a person's token: a key never holds it)",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" },
+            "description": "The record id (GET: or its recordNumber)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{message: \"Record deleted\"}. The record and its attachments (rows and files) are removed; audited (record.delete, naming the attachments); announced as record.deleted."
+          },
+          "400": {
+            "description": "Only voided records can be hard-deleted",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": {
+            "description": "Missing ppcl.data",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "404": {
+            "description": "Record not found",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "409": {
+            "description": "Removed or un-voided meanwhile (checked again under a row lock)",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/records/{id}/void": {
+      "post": {
+        "summary": "Void a record",
+        "description": "reason (or voidReason) from the body, 5-500 characters. There is no default reason any more: without one the answer is 400 (Void reason required).",
+        "tags": ["Records"],
+        "x-permission": "ppcl.records.void",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": { "reason": { "type": "string" }, "voidReason": { "type": "string" } }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Voided: {record, noteAdded: false, message: \"Record voided\"}. The record stays in the register marked void with the reason, the time and who voided it (voidedAt, voidReason, voidedByUserId, voidedByUsername, voidedByDisplayName); a PASS becomes a FAIL; audited (record.void); announced as record.voided. A record that is ALREADY void is not voided again: the void stays as it was and the reason is added to its void history as a note - {record, noteAdded: true, note: {id, note, by, byUsername, byName, byUserId, at}, voidNotes: [...], message}; audited (record.void_note), no webhook."
+          },
+          "400": {
+            "description": "Void reason required (none sent, or only white space)",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "422": {
+            "description": "The reason is shorter than 5 or longer than 500 characters (after white space is folded): nothing is stored",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": {
+            "description": "Missing ppcl.records.void (Supervisor and Admin by default)",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "404": {
+            "description": "Record not found",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/drafts": {
+      "get": {
+        "summary": "The shared (studio) drafts, or ?processId= one",
+        "description": "Only the shared drafts. The run page's personal drafts belong to their owner and are not reachable through the API.",
+        "tags": ["Drafts"],
+        "x-permission": "ppcl.view",
+        "parameters": [{ "name": "processId", "in": "query", "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "{drafts: {<processId>: {...}}} | {draft}" },
+          "400": {
+            "description": "processId must be a string",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      },
+      "post": {
+        "summary": "Save a shared draft",
+        "description": "Starting the shared draft of a configuration needs ppcl.execute, and its starter is the caller; changing or deleting an existing one needs to be its starter (still holding ppcl.execute) or to hold ppcl.records.void (Supervisor and up). A shared draft made before 2026-10-14 has no known starter: only a ppcl.records.void holder may change or delete it. Audited (draft.create, draft.update, draft.delete).",
+        "tags": ["Drafts"],
+        "x-permission": "ppcl.view; to start one ppcl.execute; to change one its starter or ppcl.records.void",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["processId", "draft"],
+                "properties": { "processId": { "type": "string", "description": "A configuration id (at most 64 characters)" }, "draft": { "type": "object" } }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "{message: \"Draft saved\"}" },
+          "400": {
+            "description": "processId and draft required",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": {
+            "description": "No ppcl.view; starting one without ppcl.execute; changing one without being its starter or holding ppcl.records.void",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "404": {
+            "description": "Configuration not found (starting the shared draft of a configuration that does not exist)",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      },
+      "put": {
+        "summary": "Save a shared draft (alias)",
+        "description": "Starting the shared draft of a configuration needs ppcl.execute, and its starter is the caller; changing or deleting an existing one needs to be its starter (still holding ppcl.execute) or to hold ppcl.records.void (Supervisor and up). A shared draft made before 2026-10-14 has no known starter: only a ppcl.records.void holder may change or delete it. Audited (draft.create, draft.update, draft.delete).",
+        "tags": ["Drafts"],
+        "x-permission": "ppcl.view; to start one ppcl.execute; to change one its starter or ppcl.records.void",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["processId", "draft"],
+                "properties": { "processId": { "type": "string", "description": "A configuration id (at most 64 characters)" }, "draft": { "type": "object" } }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "{message: \"Draft saved\"}" },
+          "400": {
+            "description": "processId and draft required",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": {
+            "description": "No ppcl.view; starting one without ppcl.execute; changing one without being its starter or holding ppcl.records.void",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "404": {
+            "description": "Configuration not found (starting the shared draft of a configuration that does not exist)",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete a shared draft (processId in the body or query)",
+        "description": "Starting the shared draft of a configuration needs ppcl.execute, and its starter is the caller; changing or deleting an existing one needs to be its starter (still holding ppcl.execute) or to hold ppcl.records.void (Supervisor and up). A shared draft made before 2026-10-14 has no known starter: only a ppcl.records.void holder may change or delete it. Audited (draft.create, draft.update, draft.delete).",
+        "tags": ["Drafts"],
+        "x-permission": "ppcl.view; its starter or ppcl.records.void",
+        "parameters": [{ "name": "processId", "in": "query", "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "{message: \"Draft deleted\"}, or {message: \"Nothing to delete: there is no shared draft for this configuration\"}" },
+          "400": {
+            "description": "processId required",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": {
+            "description": "No ppcl.view; not its starter and no ppcl.records.void",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/drafts/{processId}": {
+      "get": {
+        "summary": "The shared draft of a configuration",
+        "tags": ["Drafts"],
+        "x-permission": "ppcl.view",
+        "parameters": [{ "name": "processId", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "{draft} (null when none)" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      },
+      "put": {
+        "summary": "Save the shared draft of a configuration ({draft} or the draft itself)",
+        "description": "Starting the shared draft of a configuration needs ppcl.execute, and its starter is the caller; changing or deleting an existing one needs to be its starter (still holding ppcl.execute) or to hold ppcl.records.void (Supervisor and up). A shared draft made before 2026-10-14 has no known starter: only a ppcl.records.void holder may change or delete it. Audited (draft.create, draft.update, draft.delete).",
+        "tags": ["Drafts"],
+        "x-permission": "ppcl.view; to start one ppcl.execute; to change one its starter or ppcl.records.void",
+        "parameters": [{ "name": "processId", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "{message: \"Draft saved\"}" },
+          "400": {
+            "description": "A draft that is not an object; a processId over 64 characters",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": {
+            "description": "No ppcl.view; starting one without ppcl.execute; changing one without being its starter or holding ppcl.records.void",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "404": {
+            "description": "Configuration not found (starting the shared draft of a configuration that does not exist)",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      },
+      "post": {
+        "summary": "Save the shared draft of a configuration (alias)",
+        "description": "Starting the shared draft of a configuration needs ppcl.execute, and its starter is the caller; changing or deleting an existing one needs to be its starter (still holding ppcl.execute) or to hold ppcl.records.void (Supervisor and up). A shared draft made before 2026-10-14 has no known starter: only a ppcl.records.void holder may change or delete it. Audited (draft.create, draft.update, draft.delete).",
+        "tags": ["Drafts"],
+        "x-permission": "ppcl.view; to start one ppcl.execute; to change one its starter or ppcl.records.void",
+        "parameters": [{ "name": "processId", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "{message: \"Draft saved\"}" },
+          "400": {
+            "description": "A draft that is not an object; a processId over 64 characters",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": {
+            "description": "No ppcl.view; starting one without ppcl.execute; changing one without being its starter or holding ppcl.records.void",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "404": {
+            "description": "Configuration not found (starting the shared draft of a configuration that does not exist)",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete the shared draft of a configuration",
+        "description": "Starting the shared draft of a configuration needs ppcl.execute, and its starter is the caller; changing or deleting an existing one needs to be its starter (still holding ppcl.execute) or to hold ppcl.records.void (Supervisor and up). A shared draft made before 2026-10-14 has no known starter: only a ppcl.records.void holder may change or delete it. Audited (draft.create, draft.update, draft.delete).",
+        "tags": ["Drafts"],
+        "x-permission": "ppcl.view; its starter or ppcl.records.void",
+        "parameters": [{ "name": "processId", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "{message: \"Draft deleted\"}, or {message: \"Nothing to delete: there is no shared draft for this configuration\"}" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": {
+            "description": "No ppcl.view; not its starter and no ppcl.records.void",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/users": {
+      "get": {
+        "summary": "Withdrawn: people are managed in People & Competence (/_pcm/)",
+        "tags": ["Admin"],
+        "x-permission": "none - withdrawn (410 to every caller)",
+        "deprecated": true,
+        "responses": { "410": { "$ref": "#/components/responses/UsersGone" } }
+      },
+      "post": {
+        "summary": "Withdrawn: people are managed in People & Competence (/_pcm/)",
+        "tags": ["Admin"],
+        "x-permission": "none - withdrawn (410 to every caller)",
+        "deprecated": true,
+        "responses": { "410": { "$ref": "#/components/responses/UsersGone" } }
+      },
+      "put": {
+        "summary": "Withdrawn: people are managed in People & Competence (/_pcm/)",
+        "tags": ["Admin"],
+        "x-permission": "none - withdrawn (410 to every caller)",
+        "deprecated": true,
+        "responses": { "410": { "$ref": "#/components/responses/UsersGone" } }
+      },
+      "patch": {
+        "summary": "Withdrawn: people are managed in People & Competence (/_pcm/)",
+        "tags": ["Admin"],
+        "x-permission": "none - withdrawn (410 to every caller)",
+        "deprecated": true,
+        "responses": { "410": { "$ref": "#/components/responses/UsersGone" } }
+      },
+      "delete": {
+        "summary": "Withdrawn: people are managed in People & Competence (/_pcm/)",
+        "tags": ["Admin"],
+        "x-permission": "none - withdrawn (410 to every caller)",
+        "deprecated": true,
+        "responses": { "410": { "$ref": "#/components/responses/UsersGone" } }
+      }
+    },
+    "/users/{id}": {
+      "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+      "get": {
+        "summary": "Withdrawn: people are managed in People & Competence (/_pcm/)",
+        "tags": ["Admin"],
+        "x-permission": "none - withdrawn (410 to every caller)",
+        "deprecated": true,
+        "responses": { "410": { "$ref": "#/components/responses/UsersGone" } }
+      },
+      "put": {
+        "summary": "Withdrawn: people are managed in People & Competence (/_pcm/)",
+        "tags": ["Admin"],
+        "x-permission": "none - withdrawn (410 to every caller)",
+        "deprecated": true,
+        "responses": { "410": { "$ref": "#/components/responses/UsersGone" } }
+      },
+      "patch": {
+        "summary": "Withdrawn: people are managed in People & Competence (/_pcm/)",
+        "tags": ["Admin"],
+        "x-permission": "none - withdrawn (410 to every caller)",
+        "deprecated": true,
+        "responses": { "410": { "$ref": "#/components/responses/UsersGone" } }
+      },
+      "delete": {
+        "summary": "Withdrawn: people are managed in People & Competence (/_pcm/)",
+        "tags": ["Admin"],
+        "x-permission": "none - withdrawn (410 to every caller)",
+        "deprecated": true,
+        "responses": { "410": { "$ref": "#/components/responses/UsersGone" } }
+      }
+    },
+    "/audit": {
+      "get": {
+        "summary": "Event history, newest first",
+        "tags": ["Admin"],
+        "x-permission": "ppcl.audit.view, ppcl.config.edit or ppcl.config.view",
+        "parameters": [
+          { "name": "q", "in": "query", "schema": { "type": "string" } },
+          {
+            "name": "user",
+            "in": "query",
+            "schema": { "type": "string" },
+            "description": "Username (alias: username)"
+          },
+          { "name": "from", "in": "query", "schema": { "type": "string" } },
+          { "name": "to", "in": "query", "schema": { "type": "string" } },
+          { "name": "limit", "in": "query", "schema": { "type": "integer" }, "description": "1..500 (100)" }
+        ],
+        "responses": {
+          "200": {
+            "description": "{events: [{id, createdAt, userId, username, displayName, action, entityType, entityId, entityLabel, pathLabel, fieldName, oldValue, newValue, summary, meta}], count, filterUsers}"
+          },
+          "403": {
+            "description": "Permission denied (also to an anonymous caller)",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      },
+      "post": {
+        "summary": "Append events; id and time are the server's",
+        "tags": ["Admin"],
+        "x-permission": "ppcl.config.edit",
+        "requestBody": {
+          "required": true,
+          "description": "An event without summary is skipped; a createdAt or id sent is ignored",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "events": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "summary": { "type": "string" },
+                        "action": { "type": "string" },
+                        "entityType": { "type": "string" },
+                        "entityId": { "type": "string" },
+                        "entityLabel": { "type": "string" },
+                        "pathLabel": { "type": "string" },
+                        "fieldName": { "type": "string" },
+                        "oldValue": { "type": "string" },
+                        "newValue": { "type": "string" },
+                        "meta": { "type": "object" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "{message, count}" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" }
+        }
+      }
+    },
+    "/flush": {
+      "post": {
+        "summary": "Delete PPCL data, as the Data page (no full reset here)",
+        "tags": ["Admin"],
+        "x-permission": "ppcl.data (a person's token)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["scope", "confirm", "password"],
+                "properties": {
+                  "scope": { "type": "string", "enum": ["records", "hierarchy", "all"] },
+                  "confirm": { "type": "string", "description": "FLUSH RECORDS | FLUSH HIERARCHY | FLUSH ALL" },
+                  "password": { "type": "string", "description": "Your own password" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "{message, scope, before, after, kept, summary}. Accounts, roles, keys and webhooks are never deleted; the record counter is never lowered."
+          },
+          "400": {
+            "description": "Invalid scope; the confirmation phrase is not exact; password missing",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": {
+            "description": "Missing ppcl.data, or the password is incorrect (throttled)",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/import": {
+      "get": {
+        "summary": "Withdrawn: hierarchy CSV import",
+        "tags": ["Admin"],
+        "x-permission": "none - withdrawn",
+        "deprecated": true,
+        "responses": {
+          "410": {
+            "description": "Gone: CSV import is a command-line tool (php api/ppcl/import_csv.php <file.csv>), not an API endpoint. {reason, use}. Every method.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      },
+      "post": {
+        "summary": "Withdrawn: hierarchy CSV import",
+        "tags": ["Admin"],
+        "x-permission": "none - withdrawn",
+        "deprecated": true,
+        "responses": {
+          "410": {
+            "description": "Gone: CSV import is a command-line tool (php api/ppcl/import_csv.php <file.csv>), not an API endpoint. {reason, use}. Every method.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/import/csv": {
+      "post": {
+        "summary": "Withdrawn: hierarchy CSV import",
+        "tags": ["Admin"],
+        "x-permission": "none - withdrawn",
+        "deprecated": true,
+        "responses": {
+          "410": {
+            "description": "Gone: CSV import is a command-line tool (php api/ppcl/import_csv.php <file.csv>), not an API endpoint. {reason, use}. Every method.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,4 +1,8 @@
 <?php
+
+
+require_once __DIR__ . '/../inc/i18n.php';   /* __() / __e() below - loaded here, not assumed */
+require_once __DIR__ . '/../inc/csp.php';   /* WCC_CN - the nonce this file's markup carries */
 include __DIR__ . '/../auth.php';
 require_once __DIR__ . '/../rbac.php';
 require_perm('view_vendors');
@@ -6,17 +10,33 @@ require_perm('view_vendors');
 // Enterprise centralized DB connection (highest quality)
 require_once __DIR__ . '/../inc/db.php';
 $pdo = get_wcc_db_connection();
+require_once __DIR__ . '/../inc/pagination.php';
+
 
 try {
-    $stmt = $pdo->query("SELECT * FROM vendors_suppliers ORDER BY vendor_id ASC");
+    /* OB1.5.0 (P1) */
+    $pg = wcc_page_params(50);
+    [$searchSql, $searchBind] = wcc_search_clause($pg['q'], [
+        'vendor_name',
+        'primary_contact_name',
+        'contact_email',
+        'contact_phone',
+        'vendor_type',
+    ]);
+    $base = ' FROM vendors_suppliers WHERE 1=1' . ($searchSql ? ' AND ' . $searchSql : '');
+    $c = $pdo->prepare('SELECT COUNT(*)' . $base);
+    $c->execute($searchBind);
+    $totalItems = (int)$c->fetchColumn();
+    $stmt = $pdo->prepare('SELECT *' . $base . ' ORDER BY vendor_id ASC' . wcc_limit_clause($pg));
+    $stmt->execute($searchBind);
     $items = $stmt->fetchAll(PDO::FETCH_ASSOC);
-} catch (PDOException $e) { die("DB Error: " . $e->getMessage()); }
+} catch (PDOException $e) { wcc_user_error(__('error.load.page'), 'DB Error: ' . $e->getMessage()); /* was die() echoing the raw PDO message. Audit 2026-09-06 */ }
 ?>
 <?php
 $page_title = __('vendors.title');
 require_once __DIR__ . '/../inc/head.php';
 ?>
-    <style>
+    <style nonce="<?= WCC_CN ?>">
         .layer-panel {
             background: transparent !important;
             border: 1px solid var(--panel-border) !important;
@@ -45,87 +65,64 @@ require_once __DIR__ . '/../inc/head.php';
         .filter-token-close:hover { transform: scale(1.2); }
         @keyframes fadeIn { from { opacity: 0; transform: translateY(-5px); } to { opacity: 1; transform: translateY(0); } }
     </style>
-    <script>
-        let activeFilters = [];
-        let filterIdCounter = 0;
-        let activeColumnIndex = -1;
-
-        function getColumnName(index) {
-            let th = document.querySelector("#vendorsTable thead tr").children[index];
-            return th ? (th.innerText || th.textContent).trim() : "Column";
-        }
-
-        function createFilterToken(colIndex, query) {
-            let colName = getColumnName(colIndex);
-            let id = 'filter-' + filterIdCounter++;
-            activeFilters.push({ id: id, colIndex: colIndex, query: query.toUpperCase() });
-            
-            let area = document.getElementById('activeFiltersArea');
-            let token = document.createElement('div');
-            token.id = id;
-            token.className = 'filter-token';
-            token.innerHTML = '<span>' + colName + ':</span> ' + query + ' <div class="filter-token-close" onclick="removeFilterToken(\'' + id + '\')">✖</div>';
-            if (typeof wccAppendFilterToken === 'function') { wccAppendFilterToken(area, token); } else { area.appendChild(token); }
-        }
-
-        function removeFilterToken(id) {
-            activeFilters = activeFilters.filter(f => f.id !== id);
-            let token = document.getElementById(id);
-            if (token) token.remove();
+    <script nonce="<?= WCC_CN ?>">
+        
+        function handleSearchInput(ev) {
             filterTable();
         }
 
-        function handleSearchInput(ev) {
-            if (ev.key === 'Enter' && activeColumnIndex > -1 && ev.target.value.trim() !== '') {
-                lockToken();
-            } else { filterTable(); }
-        }
-
-        function lockToken() {
-            var input = document.getElementById("ledgerSearch");
-            var query = input.value.trim();
-            if (query !== '' && activeColumnIndex > -1) {
-                createFilterToken(activeColumnIndex, query);
-                input.value = '';
-                resetSearchPosition();
-            }
-        }
-
         function filterTable() {
-            var input = document.getElementById("ledgerSearch");
-            var globalFilter = input.value.toUpperCase();
-            var table = document.getElementById("vendorsTable");
+            var globalInput = document.getElementById("ledgerSearch");
+            var globalFilter = globalInput ? globalInput.value.toUpperCase() : "";
+            var table = document.querySelector(".data-table"); // Find the table
+            if(!table) return;
             var tr = table.getElementsByClassName("parent-row");
+            var colFilters = document.querySelectorAll(".col-filter");
 
             for (let i = 0; i < tr.length; i++) {
                 let matchFound = true;
                 let tds = tr[i].getElementsByTagName("td");
 
-                for (let f of activeFilters) {
-                    let cell = tds[f.colIndex];
-                    if (cell) {
-                        let txt = cell.textContent || cell.innerText;
-                        if (txt.toUpperCase().indexOf(f.query) === -1) { matchFound = false; break; }
+                const cellMatch = (typeof wccTableCellMatches === 'function')
+                    ? wccTableCellMatches
+                    : function (cell, q) {
+                        const txt = (cell.textContent || cell.innerText || '').toUpperCase();
+                        return txt.indexOf(String(q || '').toUpperCase()) !== -1;
+                    };
+
+                // Column filters
+                for (let input of colFilters) {
+                    let colIdx = parseInt(input.getAttribute("data-col"));
+                    let q = input.value.toUpperCase();
+                    if (q !== "") {
+                        let cell = tds[colIdx];
+                        if (cell && !cellMatch(cell, q)) { matchFound = false; break; }
                     }
                 }
 
-                if (matchFound && globalFilter !== "") {
-                    if (activeColumnIndex > -1) {
-                        let cell = tds[activeColumnIndex];
-                        if (cell) {
-                            let txt = cell.textContent || cell.innerText;
-                            if (txt.toUpperCase().indexOf(globalFilter) === -1) matchFound = false;
-                        }
-                    } else {
-                        let globalMatch = false;
-                        for (let j = 0; j < tds.length; j++) { 
-                            if (tds[j]) {
-                                let txt = tds[j].textContent || tds[j].innerText;
-                                if (txt.toUpperCase().indexOf(globalFilter) > -1) { globalMatch = true; break; }
-                            }
-                        }
-                        if (!globalMatch) matchFound = false;
+                // Dropdown Candy Filters
+                if (typeof activeCandyFilters !== 'undefined') {
+                    if (matchFound && activeCandyFilters.Workshop && activeCandyFilters.Workshop.length > 0) {
+                        let rPlant = tr[i].getAttribute('data-plant') || '';
+                        if (!activeCandyFilters.Workshop.includes(rPlant)) matchFound = false;
                     }
+                    if (matchFound && activeCandyFilters.Line && activeCandyFilters.Line.length > 0) {
+                        let rLine = tr[i].getAttribute('data-line') || '';
+                        if (!activeCandyFilters.Line.includes(rLine)) matchFound = false;
+                    }
+                    if (matchFound && activeCandyFilters.Category && activeCandyFilters.Category.length > 0) {
+                        let rCat = tr[i].getAttribute('data-cat') || '';
+                        if (!activeCandyFilters.Category.includes(rCat)) matchFound = false;
+                    }
+                }
+
+                // Global filter
+                if (matchFound && globalFilter !== "") {
+                    let globalMatch = false;
+                    for (let j = 0; j < tds.length; j++) {
+                        if (tds[j] && cellMatch(tds[j], globalFilter)) { globalMatch = true; break; }
+                    }
+                    if (!globalMatch) matchFound = false;
                 }
 
                 if (matchFound) {
@@ -141,50 +138,11 @@ require_once __DIR__ . '/../inc/head.php';
             }
         
             if (typeof wccRefreshSearchMatchCount === 'function') {
-                wccRefreshSearchMatchCount(tr, globalFilter !== '' || activeFilters.length > 0);
+                let anyColFilter = Array.from(colFilters).some(inp => inp.value !== "");
+                wccRefreshSearchMatchCount(tr, globalFilter !== '' || anyColFilter);
             }
         }
-
-        function allowDrop(ev) { ev.preventDefault(); }
-        function dragSearch(ev) { ev.dataTransfer.setData("text", ev.target.id); }
-        function dropSearch(ev, thElement) {
-            ev.preventDefault();
-            var container = document.getElementById("searchContainerOrig");
-            var input = document.getElementById("ledgerSearch");
-            var lockBtn = document.getElementById("lockTokenBtn");
-            var colIndex = Array.from(thElement.parentNode.children).indexOf(thElement);
-            var query = input.value.trim();
-
-            if (query !== '') {
-                createFilterToken(colIndex, query);
-                input.value = '';
-                resetSearchPosition();
-            } else {
-                thElement.appendChild(container);
-                container.style.marginTop = '10px';
-                input.style.width = '100%';
-                input.placeholder = 'Type & click 📌 to Lock';
-                activeColumnIndex = colIndex;
-                lockBtn.style.display = 'block';
-                input.focus();
-                filterTable();
-            }
-        }
-
-        function resetSearchPosition() {
-            let wrapper = document.getElementById('searchWrapper');
-            let container = document.getElementById('searchContainerOrig');
-            let input = document.getElementById('ledgerSearch');
-            let lockBtn = document.getElementById('lockTokenBtn');
-            
-            wrapper.appendChild(container);
-            container.style.marginTop = '0';
-            input.style.width = '';
-            input.placeholder = (typeof t === 'function' ? t('search.placeholder_vendors') : 'Search vendors... (Drag to column. Dbl-Click Reset)');
-            lockBtn.style.display = 'none';
-            activeColumnIndex = -1;
-            filterTable();
-        }
+    
     
         // search match count init — show total on load
         (function () {
@@ -200,69 +158,78 @@ require_once __DIR__ . '/../inc/head.php';
     </script>
 <?php include __DIR__ . '/../nav.php'; ?>
 
-<div class="dashboard-container">
-    <div class="page-header" style="margin-bottom:10px;">
+<main class="dashboard-container">
+    <div class="page-header" data-cn="<?= WCC_CN ?>" data-css="margin-bottom:10px;">
         <h1>🏢 <?= __e('vendors.title') ?></h1>
-        <div style="display:flex; gap:10px; align-items:center;">
+        <div data-cn="<?= WCC_CN ?>" data-css="display:flex; gap:10px; align-items:center;">
             <div id="searchWrapper">
-                <div id="searchContainerOrig" style="display:inline-block; position:relative; width:100%;" draggable="true" ondragstart="dragSearch(event)">
-                    <span style="position:absolute; left:12px; top:50%; transform:translateY(-50%); color:var(--text-secondary); pointer-events:none; font-size:1.1em;">🔍</span>
-                        <input type="text" id="ledgerSearch" onkeyup="handleSearchInput(event)" placeholder="<?= __e('search.placeholder_vendors') ?>" 
-                        ondblclick="resetSearchPosition()"
-                        style="padding:8px 35px 8px 35px; border-radius:20px; border: 1px solid var(--text-accent); background:var(--input-bg); color:var(--text-primary); transition: all 0.3s; box-sizing: border-box;">
-                    <span id="lockTokenBtn" onclick="lockToken()" style="display:none; position:absolute; right:10px; top:50%; transform:translateY(-50%); cursor:pointer; font-size:1.1em; transition: transform 0.2s;" title="Lock Token" onmouseover="this.style.transform='translateY(-50%) scale(1.2)'" onmouseout="this.style.transform='translateY(-50%) scale(1)'">🔒</span>
+                <div id="searchContainerOrig" data-cn="<?= WCC_CN ?>" data-css="display:inline-block; position:relative; width:100%;" >
+                    <span data-cn="<?= WCC_CN ?>" data-css="position:absolute; left:12px; top:50%; transform:translateY(-50%); color:var(--text-secondary); pointer-events:none; font-size:1.1em;">🔍</span>
+                        <input type="text" id="ledgerSearch" data-cn="<?= WCC_CN ?>" data-on-keyup="handleSearchInput(event)" placeholder="<?= __e('search.placeholder_vendors') ?>" 
+                        
+                        data-css="padding:8px 35px 8px 35px; border-radius:20px; border: 1px solid var(--text-accent); background:var(--input-bg); color:var(--text-primary); transition: all 0.3s; box-sizing: border-box;">
+                    
                 </div>
             </div>
         </div>
     </div>
     
-    <div id="activeFiltersArea" style="display:flex; gap:8px; margin-bottom:15px; flex-wrap:wrap; min-height:30px; align-items:center;">
+    <div id="activeFiltersArea" data-cn="<?= WCC_CN ?>" data-css="display:flex; gap:8px; margin-bottom:15px; flex-wrap:wrap; min-height:30px; align-items:center;">
             <span id="searchMatchCount" class="search-match-count" aria-live="polite"></span>
         </div>
     
-    <div class="table-container" style="overflow-x: auto;">
+    <div class="table-container" data-cn="<?= WCC_CN ?>" data-css="overflow-x: auto;">
+        <?= wcc_pager_html($pg, $totalItems, 'vendors') ?>
         <table class="data-table" id="vendorsTable">
             <thead>
                 <tr>
-                    <th ondrop="dropSearch(event, this)" ondragover="allowDrop(event)">Vendor ID</th>
-                    <th ondrop="dropSearch(event, this)" ondragover="allowDrop(event)">Vendor Name</th>
-                    <th ondrop="dropSearch(event, this)" ondragover="allowDrop(event)">Type</th>
-                    <th ondrop="dropSearch(event, this)" ondragover="allowDrop(event)">Primary Contact</th>
-                    <th ondrop="dropSearch(event, this)" ondragover="allowDrop(event)">24/7 Hotline</th>
-                    <th ondrop="dropSearch(event, this)" ondragover="allowDrop(event)">Rating</th>
+                    <th  class="col-min"><?= __e('logi.vendors.vendor_id') ?></th>
+                    <th  class="col-main"><?= __e('logi.vendors.vendor_name') ?></th>
+                    <th  class="col-min"><?= __e('logi.vendors.type') ?></th>
+                    <th  class="col-min"><?= __e('logi.vendors.primary_contact') ?></th>
+                    <th  class="col-min"><?= __e('logi.vendors.24_7_hotline') ?></th>
+                    <th  class="col-min"><?= __e('logi.vendors.rating') ?></th>
+                </tr>
+                <tr class="filter-row">
+                    <th><input type="text" class="col-filter" data-col="0" placeholder="<?= __e('logi.vendors.filter') ?>" data-cn="<?= WCC_CN ?>" data-on-keyup="filterTable()" data-css="width:100%; box-sizing:border-box; padding:4px; border-radius:4px; border:1px solid var(--panel-border); background:rgba(0,0,0,0.1); color:var(--text-primary);"></th>
+                    <th><input type="text" class="col-filter" data-col="1" placeholder="<?= __e('logi.vendors.filter') ?>" data-cn="<?= WCC_CN ?>" data-on-keyup="filterTable()" data-css="width:100%; box-sizing:border-box; padding:4px; border-radius:4px; border:1px solid var(--panel-border); background:rgba(0,0,0,0.1); color:var(--text-primary);"></th>
+                    <th><input type="text" class="col-filter" data-col="2" placeholder="<?= __e('logi.vendors.filter') ?>" data-cn="<?= WCC_CN ?>" data-on-keyup="filterTable()" data-css="width:100%; box-sizing:border-box; padding:4px; border-radius:4px; border:1px solid var(--panel-border); background:rgba(0,0,0,0.1); color:var(--text-primary);"></th>
+                    <th><input type="text" class="col-filter" data-col="3" placeholder="<?= __e('logi.vendors.filter') ?>" data-cn="<?= WCC_CN ?>" data-on-keyup="filterTable()" data-css="width:100%; box-sizing:border-box; padding:4px; border-radius:4px; border:1px solid var(--panel-border); background:rgba(0,0,0,0.1); color:var(--text-primary);"></th>
+                    <th><input type="text" class="col-filter" data-col="4" placeholder="<?= __e('logi.vendors.filter') ?>" data-cn="<?= WCC_CN ?>" data-on-keyup="filterTable()" data-css="width:100%; box-sizing:border-box; padding:4px; border-radius:4px; border:1px solid var(--panel-border); background:rgba(0,0,0,0.1); color:var(--text-primary);"></th>
+                    <th><input type="text" class="col-filter" data-col="5" placeholder="<?= __e('logi.vendors.filter') ?>" data-cn="<?= WCC_CN ?>" data-on-keyup="filterTable()" data-css="width:100%; box-sizing:border-box; padding:4px; border-radius:4px; border:1px solid var(--panel-border); background:rgba(0,0,0,0.1); color:var(--text-primary);"></th>
                 </tr>
             </thead>
             <tbody>
                 <?php foreach($items as $i): ?>
-                <tr class="parent-row" data-id="<?= $i['vendor_id'] ?>">
-                    <td style="font-family: monospace; color: var(--text-secondary);">
+                <tr class="parent-row" data-id="<?= htmlspecialchars((string)($i['vendor_id']), ENT_QUOTES, 'UTF-8') ?>">
+                    <td data-cn="<?= WCC_CN ?>" data-css="font-family: monospace; color: var(--text-secondary);">
                         <span class="row-arrow">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
                         </span>
-                        <?= htmlspecialchars($i['vendor_id']) ?>
+                        <?= htmlspecialchars((string)$i['vendor_id']) ?>
                     </td>
-                    <td style="font-weight:bold; color:var(--text-accent);"><?= htmlspecialchars($i['vendor_name']) ?></td>
-                    <td><span class="prio-badge badge-normal" style="background:var(--child-bg); color:var(--text-secondary); border: 1px solid var(--panel-border);"><?= htmlspecialchars($i['vendor_type'] ?? 'Uncategorized') ?></span></td>
-                    <td><?= htmlspecialchars($i['primary_contact_name'] ?? 'N/A') ?></td>
-                    <td style="color:#ef4444; font-weight:bold;"><?= htmlspecialchars($i['emergency_contact'] ?? 'N/A') ?></td>
-                    <td><?= htmlspecialchars($i['rating']) ?> / 5.00</td>
+                    <td data-cn="<?= WCC_CN ?>" data-css="font-weight:bold; color:var(--text-accent);"><?= htmlspecialchars((string)$i['vendor_name']) ?></td>
+                    <td><span class="prio-badge badge-normal" data-cn="<?= WCC_CN ?>" data-css="background:var(--child-bg); color:var(--text-secondary); border: 1px solid var(--panel-border);"><?= htmlspecialchars(__enum('vendor.type', $i['vendor_type']) ?: __('logi.vendors.uncategorized')) ?></span></td>
+                    <td><?= htmlspecialchars($i['primary_contact_name'] ?? __('common.na')) ?></td>
+                    <td data-cn="<?= WCC_CN ?>" data-css="color:#ef4444; font-weight:bold;"><?= htmlspecialchars($i['emergency_contact'] ?? __('common.na')) ?></td>
+                    <td><?= __e('logi.vendors.rating_of', ['rating' => $i['rating']]) ?></td>
                 </tr>
-                <tr class="child-row" id="acc-<?= $i['vendor_id'] ?>">
+                <tr class="child-row" id="acc-<?= htmlspecialchars((string)($i['vendor_id']), ENT_QUOTES, 'UTF-8') ?>">
                     <td colspan="12">
-                        <div class="child-content" style="display: grid; grid-template-columns: 1fr; gap: 20px;">
+                        <div class="child-content" data-cn="<?= WCC_CN ?>" data-css="display: grid; grid-template-columns: 1fr; gap: 20px;">
                             <div class="layer-panel">
-                                <h4 style="margin-top:0; border-bottom:1px solid var(--panel-border); padding-bottom:5px; color:var(--text-accent);">Vendor Master Profile</h4>
-                                <div class="data-pair"><strong>Vendor Name:</strong> <span><?= htmlspecialchars($i['vendor_name']) ?></span></div>
-                                <div class="data-pair"><strong>Vendor Type:</strong> <span><?= htmlspecialchars($i['vendor_type'] ?? 'N/A') ?></span></div>
-                                <div class="data-pair"><strong>Primary Contact:</strong> <span><?= htmlspecialchars($i['primary_contact_name'] ?? 'N/A') ?></span></div>
-                                <div class="data-pair"><strong>Email:</strong> <span><?= htmlspecialchars($i['contact_email'] ?? 'N/A') ?></span></div>
-                                <div class="data-pair"><strong>Direct Phone:</strong> <span><?= htmlspecialchars($i['contact_phone'] ?? 'N/A') ?></span></div>
-                                <div class="data-pair"><strong>Emergency/24-7 Contact:</strong> <span style="color:#f87171; font-weight:bold;"><?= htmlspecialchars($i['emergency_contact'] ?? 'N/A') ?></span></div>
-                                <div class="data-pair"><strong>Payment Terms:</strong> <span><?= htmlspecialchars($i['payment_terms'] ?? 'N/A') ?></span></div>
-                                <div class="data-pair"><strong>Address:</strong> <span><?= htmlspecialchars($i['vendor_address'] ?? 'N/A') ?></span></div>
-                                <div class="data-pair"><strong>Shipping Time:</strong> <span><?= htmlspecialchars($i['shipping_time'] ?? 'N/A') ?></span></div>
-                                <div class="data-pair"><strong>Remarks:</strong> <span><?= nl2br(htmlspecialchars($i['vendor_remarks'] ?? 'N/A')) ?></span></div>
-                                <div class="data-pair"><strong>Added On:</strong> <span><?= htmlspecialchars($i['created_at']) ?></span></div>
+                                <h4 data-cn="<?= WCC_CN ?>" data-css="margin-top:0; border-bottom:1px solid var(--panel-border); padding-bottom:5px; color:var(--text-accent);"><?= __e('logi.vendors.master_profile') ?></h4>
+                                <div class="data-pair"><strong><?= __e('logi.vendors.l_vendor_name') ?></strong> <span><?= htmlspecialchars((string)$i['vendor_name']) ?></span></div>
+                                <div class="data-pair"><strong><?= __e('logi.vendors.l_vendor_type') ?></strong> <span><?= htmlspecialchars(__enum('vendor.type', $i['vendor_type']) ?: __('common.na')) ?></span></div>
+                                <div class="data-pair"><strong><?= __e('logi.vendors.l_primary_contact') ?></strong> <span><?= htmlspecialchars($i['primary_contact_name'] ?? __('common.na')) ?></span></div>
+                                <div class="data-pair"><strong><?= __e('logi.vendors.l_email') ?></strong> <span><?= htmlspecialchars($i['contact_email'] ?? __('common.na')) ?></span></div>
+                                <div class="data-pair"><strong><?= __e('logi.vendors.l_direct_phone') ?></strong> <span><?= htmlspecialchars($i['contact_phone'] ?? __('common.na')) ?></span></div>
+                                <div class="data-pair"><strong><?= __e('logi.vendors.l_emergency') ?></strong> <span data-cn="<?= WCC_CN ?>" data-css="color:#f87171; font-weight:bold;"><?= htmlspecialchars($i['emergency_contact'] ?? __('common.na')) ?></span></div>
+                                <div class="data-pair"><strong><?= __e('logi.vendors.l_payment_terms') ?></strong> <span><?= htmlspecialchars($i['payment_terms'] ?? __('common.na')) ?></span></div>
+                                <div class="data-pair"><strong><?= __e('logi.vendors.l_address') ?></strong> <span><?= htmlspecialchars($i['vendor_address'] ?? __('common.na')) ?></span></div>
+                                <div class="data-pair"><strong><?= __e('logi.vendors.l_shipping_time') ?></strong> <span><?= htmlspecialchars($i['shipping_time'] ?? __('common.na')) ?></span></div>
+                                <div class="data-pair"><strong><?= __e('logi.vendors.l_remarks') ?></strong> <span><?= nl2br(htmlspecialchars($i['vendor_remarks'] ?? __('common.na'))) ?></span></div>
+                                <div class="data-pair"><strong><?= __e('logi.vendors.l_added_on') ?></strong> <span><?= htmlspecialchars((string)$i['created_at']) ?></span></div>
                             </div>
                         </div>
                     </td>
@@ -271,8 +238,9 @@ require_once __DIR__ . '/../inc/head.php';
             </tbody>
         </table>
     </div>
-</div>
+</main>
 
+<?= wcc_pager_script($pg, $totalItems) ?>
 </body>
 </html>
 

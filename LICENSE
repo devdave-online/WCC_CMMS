@@ -5,8 +5,13 @@ Copyright (c) 2026 David Zoltan Csiki
 OPEN BETA NOTICE
 ================================================================================
 
-WCC is released as OPEN BETA (version OB1.0.0 and any later builds still labeled 
-as open beta).
+WCC is released as OPEN BETA (current version OB1.5.0 "Obsidian Vault", and any
+later builds still labeled as open beta).
+
+OB1.5.0 is a security-hardening release. This build makes no outbound connection to
+any third-party messaging service; it replaces the expired default TLS certificate
+with one issued by a local certificate authority (see docs/LOCAL_HTTPS_SETUP.md);
+and it closes the access-control and error-handling defects found in the 2026-09 audit.
 
 It is free to try on your own equipment so you can evaluate it for workshop and 
 factory use.

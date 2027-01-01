@@ -36,44 +36,17 @@ fun WccBrandOrb(
     size: Dp = 64.dp,
     animated: Boolean = true,
 ) {
-    val transition = rememberInfiniteTransition(label = "brand_orb")
-
-    val floatY by transition.animateFloat(
-        initialValue = if (animated) -3f else 0f,
-        targetValue = if (animated) 3f else 0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(2800, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "float_y"
+    // CA-57: on the app's motion clock (same curves and periods), so the orb rests with the rest of the app when idle
+    val floatY by com.example.wcc_companion_app.ui.perf.motionPingPong(
+        if (animated) -3f else 0f, if (animated) 3f else 0f, 2800, FastOutSlowInEasing
     )
-    val pulse by transition.animateFloat(
-        initialValue = if (animated) 0.85f else 1f,
-        targetValue = if (animated) 1f else 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(2400, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "pulse"
+    val pulse by com.example.wcc_companion_app.ui.perf.motionPingPong(
+        if (animated) 0.85f else 1f, 1f, 2400, FastOutSlowInEasing
     )
-    val ribbonPhase by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = if (animated) (Math.PI * 2).toFloat() else 0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(7_200, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "ribbon_phase"
+    val ribbonPhase by com.example.wcc_companion_app.ui.perf.motionLoop(
+        0f, if (animated) (Math.PI * 2).toFloat() else 0f, 7_200
     )
-    val spin by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = if (animated) 360f else 0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(22_000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "spin"
-    )
+    val spin by com.example.wcc_companion_app.ui.perf.motionLoop(0f, if (animated) 360f else 0f, 22_000)
 
     Canvas(
         modifier = modifier

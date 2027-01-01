@@ -1,148 +1,64 @@
-# AGENT INSTRUCTIONS — READ THIS FIRST
+# Working on a site's WCC
 
-**For every AI AGENT working on WCC CMMS.**
+Read `AGENTS.md` first. This file says how to carry a change from the request to the running site.
 
-If you skip this file, you will ship the wrong product shape (SaaS locks, companion breakage, wrong version stamps, or "enterprise" rewrites). **Do not skip.**
+## Whose copy is it?
 
----
+| You are working on | Then |
+|---|---|
+| a **running site** | Read only, and only what the person agreed to. Make a working copy (below) and change that. |
+| a **working copy** | Change freely. Its database is not the site's database. Check that before the first write. |
+| a **newer package to merge** | Follow `docs/MERGE_GUIDE.md`. |
 
-## 0. 60-second orientation
+"Which database is this?" has one answer: the five variables `WCC_DB_HOST`, `WCC_DB_PORT`, `WCC_DB_NAME`, `WCC_DB_USER`
+and `WCC_DB_PASS`. Apache gets them from `SetEnv` lines, the command line from the environment. **They can differ**: a
+command run without them uses `localhost` and `workshop_db`, which may be the running site. Set the first four yourself in
+every shell and let the person set the password.
 
-| Fact | Value |
-|------|--------|
-| Product | **WCC CMMS** — Workshop Control Center |
-| Release | **OB1.0.0** Open Beta (codename Unified Horizon) |
-| Runtime | Raw **PHP 8** + **MariaDB/MySQL** + vanilla JS/CSS — **no framework** |
-| Deploy | **Offline / on-prem**, **one install per site** |
-| Hardlocks | **None** — never add license/geo/kill-switch gates |
-| Companion | **Separate package** under `/api/companion/*` — leave unless asked |
-| Version stamps | `version.json` **and** `inc/version.php` → `OB1.0.0` |
-| Full PO brief | `_ai_ctxt/PRODUCT_STATUS.md` |
-| Bootstrap ini | `/ai_agent.ini` (project root) |
+## A working copy
 
----
+1. Copy the program folder without `backups/`, `uploads/`, `_doc/`, `reports/` and `ppr-exports/`; create those folders
+   empty, each with the `.htaccess` it has in the package.
+2. Give it a database of its own. An empty one is enough for most work: create it, import `schema.sql` and `seed.sql`,
+   then run `php migrations/migrate.php --apply`, which adds the site's own migrations. It holds no plant data.
+3. Give it its own key folder: set `WCC_CONFIG_DIR` to an empty folder outside the web folder. WCC makes a new key there.
+   Never copy the site's key.
+4. Serve it as the root of its own address over HTTPS (another port or another machine), with the `WCC_DB_*` and
+   `WCC_CONFIG_DIR` variables of the copy. WCC does not work in a subfolder.
+5. Open it. The setup wizard makes the first administrator. The person types the password.
 
-## 1. Mandatory reading order
+## Making a change
 
-1. **This file** (`AGENT_INSTRUCTIONS.md`)  
-2. **`PRODUCT_STATUS.md`** — PM/PO truth: ship model, gates, debt  
-3. **`OVERVIEW.md`** — domain & users  
-4. **`ARCHITECTURE.md`** — folders, shared infra  
-5. **`DATA_MODEL.md`** — tables & invariants  
-6. **`KEY_FLOWS.md`** — ticket / PO / tooling flows  
-7. **`CONVENTIONS.md`** — code & UI standards  
-8. **`REST_API.md`** — integration surface (incl. toolings)  
-9. **`context.json`** — machine-readable index  
+1. Look before you write. Find the page (its address is its file), then the rule it calls in `inc/`
+   (`RULES_INDEX.md`). Change the rule where it lives, and every page, the REST API and the phone app follow.
+2. See what the site already changed: `php scripts/changed_files.php`. Do not undo a site's change by accident.
+3. Keep the change small and easy to find again: `CONVENTIONS.md`, "Change WCC so that merging stays easy".
+4. Think of every door to the same action. A ticket can be reported from a page, from the one-pass form, over REST and
+   from the phone app. A rule put into one page is not a rule.
+5. Do not change what `api/companion/` and the JSON files in `api/` accept or answer, unless the person knows that the
+   phone app depends on it. New optional fields are safe; renamed or missing ones are not.
 
-Also load root **`ai_agent.ini`**. Optional quick print:
+## Checking a change
 
-```bash
-php _ai_ctxt/print-init-summary.php
-```
+The maintainer's test suites are not in the package. What every site has:
 
-Human product docs: `docs/OPEN_BETA.md`, in-app `docs.php`.
+| Check | How |
+|---|---|
+| no syntax error | `php -l <file>` for every PHP file you touched |
+| the page works | open it signed in, on a wide screen and at phone width, and use what you changed |
+| no hidden error | PHP's error log has no new line with `[WCC` in it |
+| no blocked script | the browser's console shows no Content-Security-Policy message |
+| access holds | try it as someone who must not: the page and the direct request both answer 403 |
+| nothing else changed | `php scripts/changed_files.php` lists only what you meant to change |
+| the database is current | `php migrations/migrate.php` shows nothing pending |
+| the briefing is current | `php _ai_ctxt/generate-context.php --check` |
 
----
+A check that cannot fail proves nothing. Break the thing on purpose once and see the check notice it.
 
-## 2. Absolute rules
+## Handing it over
 
-1. **No framework migration** unless the human explicitly orders it.  
-2. **Root-absolute paths** for cross-module links: `/_maint/...`, `/css/...`.  
-3. **RBAC server-side:** `can()` / `require_perm()` / `require_api_perm()` / `api_guard_perm()`.  
-4. **CSRF** on browser mutating POSTs (`inc/csrf.php`, `WCC_CSRF`).  
-5. **DB:** only via `get_wcc_db_connection()` / `$pdo` prepared statements.  
-6. **Do not break `/api/companion/*`** when adding REST or web features.  
-7. **Do not add hardlocks**, forced cloud auth, or demo-only feature death switches.  
-8. **i18n:** no "high impact" language ranking; English fallback is correct.  
-9. **Tooling ≠ equipment** — separate perms and tables.  
-10. **Ticket IDs** are `TK-…` strings in REST.  
-11. **Live DB > schema.sql** when they drift; add migrations for intentional changes.  
-12. **After structural change:** update `_ai_ctxt` + tests that cover the path.  
+Tell the person, in plain words: what changed and why, which files, what you checked and how, what you did **not** check,
+and how to go back. Then add the same to `SITE_CHANGES.md`.
 
----
-
-## 3. Where code lives
-
-| Area | Path |
-|------|------|
-| Tickets / WO / closeout | `_maint/` |
-| Equipment + tooling UI | `_eam/` (`toolings.php`, `setup_vault_toolings.php`, equipment*) |
-| Inventory / PO / vendors | `_logi/` |
-| Admin / users / backup | `_mgmt/` |
-| Reports / history | `_rpt/` |
-| REST v1 | `api/v1/` (+ `resources/toolings.php`) |
-| Companion (hands off) | `api/companion/` |
-| Shared | `inc/`, `rbac.php`, `auth.php`, `nav.php`, `lang/` |
-| AI context | `_ai_ctxt/`, `ai_agent.ini` |
-| QA | `tests/` |
-
----
-
-## 4. REST vs companion vs web JSON
-
-| Client | Typical base | Auth |
-|--------|--------------|------|
-| Integrations / new clients | `/api/v1/*` | X-API-Key / Basic |
-| Companion app | `/api/companion/*` | Session + api_guard |
-| Browser UI AJAX | `/api/*.php` | Session + CSRF + api_guard |
-
-**Toolings REST (full):**  
-`/api/v1/toolings`, `/toolings/{id}/bom`, `/toolings/{id}/documents`  
-**Toolings companion (leave):**  
-`/api/companion/toolings.php`
-
----
-
-## 5. Permissions you must know
-
-**24 keys.** Tooling pair:
-
-- `view_toolings` — ledger, BOM/docs read APIs, REST GET  
-- `manage_toolings` — vault, REST write, BOM/doc mutations  
-
-Independent of `view_equipment` / `manage_equipment`.
-
----
-
-## 6. Version & about modal
-
-- About modal reads **`version.json`**.  
-- Assets use **`WCC_UI_VERSION`** from `inc/version.php`.  
-- Current release string: **OB1.0.0**.
-
----
-
-## 7. QA commands (local)
-
-```bash
-php tests/security_gates.php
-php tests/full_audit/run.php --mutate
-php tests/full_audit/rest_v1_full.php
-php tests/full_audit/fqa_manual_path.php
-php tests/full_audit/cqa_static.php
-```
-
-MySQL must be running or HTTP suites fail.
-
----
-
-## 8. Keep context fresh
-
-```bash
-php _ai_ctxt/generate-context.php
-php _ai_ctxt/generate-context.php --live
-```
-
-If product strategy changes (release type, deploy model, major feature), update **`PRODUCT_STATUS.md`** and **`ai_agent.ini`** in the same change set.
-
----
-
-## 9. Tone of the product
-
-Built **by** people who work plants **for** people who work plants. Prefer:
-
-- Explicit over clever  
-- Working shop-floor flow over abstract purity  
-- Documented honesty (open beta l10n) over fake "enterprise certified" claims  
-
-**Start with PRODUCT_STATUS.md next.**
+Putting it on the running site is the person's decision, every time. It means: a fresh backup, the files, the migrations,
+a look at the pages. Say how long people cannot work, and have the way back ready before you start.

@@ -1,0 +1,149 @@
+/* The yearly maintenance plan (OP-105): the year table, the job window, making the plan, its settings. Strict CSP: classes only. */
+:root { --pmp-ground: #131c30; }
+html.light-theme { --pmp-ground: #eef1fb; }
+
+.pmp-wrap { max-width: 1680px; }
+.pmp-head { display: flex; flex-wrap: wrap; gap: 10px 20px; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+.pmp-head h1 { margin: 0; color: var(--text-accent); font-size: 1.7em; font-weight: 600; }
+.pmp-switch, .pmp-tools { display: flex; flex-wrap: wrap; gap: 6px; }
+.pmp-notice { margin: 0 0 14px; }
+.pmp-bar { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin-bottom: 12px; }
+.pmp-bar h2 { margin: 0; color: var(--text-primary); font-size: 1.35em; }
+.pmp-sum { color: var(--text-secondary); }
+.pmp-tools { margin-inline-start: auto; }
+.pmp-wrap .pill-btn { width: auto; margin: 0; }
+.pmp-wrap th { text-transform: none; letter-spacing: 0; font-size: 0.95em; text-align: start; }
+.pmp-wrap select, .pmp-wrap input:not([type="checkbox"]):not([type="radio"]) { padding: 7px 10px; border-radius: 8px; background: var(--input-bg); border: 1px solid var(--input-border); color: var(--text-primary); font: inherit; box-sizing: border-box; }
+.pmp-table tr { border: 0; }
+
+.pmp-filter { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: flex-end; margin: 0 0 10px; }
+.pmp-filter label { display: flex; flex-direction: column; gap: 3px; margin: 0; font-size: 0.82em; color: var(--text-secondary); min-width: 0; }
+.pmp-filter select, .pmp-filter input { width: 150px; max-width: 100%; margin: 0; }
+.pmp-legend { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 12px; font-size: 0.85em; }
+
+.pmp-key, .pmp-chip { border: 1px solid var(--info-border); border-radius: 6px; background: transparent; color: var(--text-primary); padding: 2px 7px; }
+.pmp-chip { display: inline-flex; gap: 3px; align-items: center; margin: 0 0 3px; margin-inline-end: 2px; padding: 3px 5px; min-height: 26px; width: auto; font: inherit; font-size: 0.8rem; line-height: 1.2; cursor: pointer; white-space: nowrap; box-shadow: none; }
+.pmp-chip:hover, .pmp-chip:focus-visible { outline: 2px solid var(--text-accent); outline-offset: 0; }
+.pmp-chip[aria-pressed="true"] { outline: 3px solid var(--text-accent); }
+.is-picking .pmp-chip.is-fixed { opacity: 0.45; }
+.pmp-key.is-planned, .pmp-chip.is-planned { border-style: dashed; }
+.pmp-key.is-ordered, .pmp-chip.is-ordered { background: var(--info-bg); }
+.pmp-key.is-done, .pmp-chip.is-done { background: var(--success-bg); border-color: var(--success-border); }
+.pmp-key.is-late, .pmp-chip.is-late { background: var(--danger-bg); border-color: var(--danger-border); font-weight: 700; }
+.pmp-key.is-missed, .pmp-chip.is-missed { background: var(--warning-bg); border-color: var(--warning-border); }
+.pmp-key.is-covered, .pmp-key.is-skipped, .pmp-chip.is-covered, .pmp-chip.is-skipped { border: 1px dotted var(--text-muted); color: var(--text-secondary); }
+.pmp-chip.is-skipped .pmp-tag { text-decoration: line-through; }
+.pmp-chip.is-ask { border-color: var(--warning); border-style: solid; }
+
+.pmp-table-wrap { overflow-x: auto; max-width: 100%; }
+.pmp-table { width: 100%; min-width: 1090px; border-collapse: separate; border-spacing: 0; table-layout: fixed; font-size: 0.9em; }
+.pmp-table th, .pmp-table td { border-bottom: 1px solid var(--panel-border); padding: 5px 4px; text-align: start; vertical-align: top; color: var(--text-primary); background: none; }
+.pmp-table td + td, .pmp-table thead th { border-inline-start: 1px solid var(--panel-border); }
+.pmp-table thead th { font-weight: 600; background: var(--pmp-ground); }
+.pmp-table thead small { display: block; font-weight: 400; color: var(--text-secondary); font-size: 0.82em; }
+.pmp-table thead th:first-child, .pmp-table tbody tr > th[scope="row"] { position: sticky; inset-inline-start: 0; z-index: 2; width: 170px; background: var(--pmp-ground); overflow-wrap: anywhere; font-weight: 600; }
+.pmp-place th { background: var(--surface-1) !important; color: var(--text-accent) !important; font-weight: 600; }
+.pmp-place span { position: sticky; inset-inline-start: 6px; }
+.pmp-more { display: contents; }
+.pmp-more[hidden] { display: none; }
+.pmp-pick { display: none; width: auto; margin: 0; padding: 2px 6px; font: inherit; color: var(--text-primary); background: transparent; border: 1px solid var(--text-accent); border-radius: 6px; cursor: pointer; text-align: start; overflow-wrap: anywhere; }
+.is-picking .pmp-pick { display: inline-block; }
+.is-picking .pmp-pick + small { margin-top: 3px; }
+.is-picking thead .pmp-m, .is-picking th[scope="row"] > span { display: none; }
+
+.pmp-selbar { position: sticky; bottom: 10px; z-index: 20; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 10px 14px; margin-top: 12px; border-radius: 10px; border: 1px solid var(--text-accent); background: var(--pmp-ground); color: var(--text-primary); }
+#pmPlanOrder[hidden], .pmp-selbar[hidden], .pmp-edit[hidden], .pmp-err[hidden] { display: none; }
+
+.pmp-panel { background: var(--panel-bg); border: 1px solid var(--panel-border); border-radius: var(--radius-lg, 14px); padding: 16px 18px; margin: 0 0 16px; color: var(--text-primary); }
+.pmp-panel h2 { margin: 0 0 8px; font-size: 1.15em; color: var(--text-accent); }
+.pmp-panel summary { cursor: pointer; color: var(--text-accent); font-weight: 600; }
+.pmp-note { margin: 0; color: var(--text-secondary); font-size: 0.88em; line-height: 1.5; max-width: 90ch; }
+.pmp-err { color: var(--danger); font-weight: 600; margin: 0; }
+.pmp-weeks { list-style: none; margin: 12px 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 4px 18px; font-size: 0.86em; }
+.pmp-weeks meter { width: 100%; height: 8px; display: block; }
+.pmp-weeks small, .pmp-weeks span { color: var(--text-secondary); }
+
+.pmp-form { display: flex; flex-direction: column; gap: 14px; margin: 12px 0 0; align-items: flex-start; }
+.pmp-form fieldset { border: 1px solid var(--panel-border); border-radius: 10px; padding: 10px 14px; margin: 0; display: flex; flex-direction: column; gap: 8px; width: 100%; box-sizing: border-box; min-width: 0; }
+.pmp-form legend { color: var(--text-primary); font-weight: 600; padding: 0 6px; }
+.pmp-form label { margin: 0; color: var(--text-primary); }
+.pmp-short, .pmp-inline > label { display: flex; flex-direction: column; gap: 4px; width: 300px; max-width: 100%; }
+.pmp-short select, .pmp-short input, .pmp-inline input, .pmp-inline select { width: 100%; margin: 0; box-sizing: border-box; }
+.pmp-inline { flex-direction: row; flex-wrap: wrap; align-items: flex-end; }
+.pmp-inline > label { width: 200px; }
+.pmp-choice { display: flex; gap: 8px; align-items: flex-start; line-height: 1.4; }
+.pmp-choice input { width: 18px; height: 18px; margin: 1px 0 0; flex: none; }
+.pmp-choice small { color: var(--text-secondary); }
+.pmp-days { display: flex; flex-wrap: wrap; gap: 6px 16px; padding-inline-start: 26px; }
+.pmp-cats { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 6px 18px; margin-top: 8px; }
+.pmp-cats label { display: flex; justify-content: space-between; gap: 8px; align-items: center; overflow-wrap: anywhere; }
+.pmp-cats input { width: 90px; margin: 0; flex: none; }
+.pmp-places { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px 20px; }
+.pmp-sub { padding-inline-start: 26px; margin-top: 5px; }
+.pmp-pattern table { border-collapse: collapse; }
+.pmp-pattern th, .pmp-pattern td { border: 1px solid var(--panel-border); padding: 4px 6px; text-align: center; color: var(--text-primary); font-weight: 500; }
+.pmp-pattern tbody th { text-align: start; }
+.pmp-pattern input { width: 20px; height: 20px; margin: 0; }
+.pmp-group { border-top: 1px solid var(--panel-border); padding: 12px 0; }
+.pmp-del { margin: 14px 0 0; }
+.pmp-list { list-style: none; margin: 8px 0; padding: 0; }
+.pmp-list li { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; justify-content: space-between; padding: 6px 0; border-top: 1px solid var(--panel-border); }
+.pmp-list form { margin: 0; }
+.pmp-prev { border-collapse: collapse; min-width: 420px; }
+.pmp-prev th, .pmp-prev td { border-bottom: 1px solid var(--panel-border); padding: 5px 6px; padding-inline-end: 16px; text-align: end; color: var(--text-primary); font-variant-numeric: tabular-nums; }
+.pmp-prev th:first-child { text-align: start; }
+.pmp-prev tfoot th, .pmp-prev tfoot td { font-weight: 700; }
+.pmp-facts { margin: 12px 0; padding-inline-start: 20px; line-height: 1.6; color: var(--text-secondary); }
+
+.pmp-info { color: var(--text-primary); line-height: 1.6; }
+.pmp-info p { margin: 0 0 4px; }
+.pmp-info ul { margin: 6px 0; padding-inline-start: 20px; }
+.pmp-edit { display: flex; flex-direction: column; gap: 10px; margin: 12px 0; padding-top: 12px; border-top: 1px solid var(--panel-border); }
+.pmp-line { display: flex; gap: 8px; align-items: flex-end; }
+.pmp-line label { flex: 1; display: flex; flex-direction: column; gap: 3px; margin: 0; min-width: 0; color: var(--text-secondary); font-size: 0.9em; }
+.pmp-line input, .pmp-line select { width: 100%; margin: 0; box-sizing: border-box; }
+.pmp-line .pill-btn, #pmPlanBack .pill-btn { width: auto; margin: 0; flex: none; }
+
+@media (max-width: 768px) {
+    .pmp-tools { margin-inline-start: 0; }
+    .pmp-filter label { flex: 1 1 45%; }
+    .pmp-filter select, .pmp-filter input { width: 100%; }
+    /* each machine is a card, its months one under the other; the totals are above and in "per week" */
+    .pmp-table, .pmp-table tbody, .pmp-table tr, .pmp-table thead { display: block; min-width: 0; }
+    .pmp-table thead tr { display: grid; grid-template-columns: repeat(4, 1fr); }
+    .pmp-table thead th:first-child, .pmp-table td.is-empty { display: none; }
+    .pmp-table tbody tr { padding: 6px 0; border-bottom: 1px solid var(--panel-border); }
+    .pmp-table tbody tr > th { display: block; position: static !important; width: auto !important; border: 0; background: none; }
+    .pmp-table td { display: block; position: relative; border: 0 !important; padding: 2px 4px; padding-inline-start: 52px; }
+    .pmp-table td::before { content: attr(data-label); position: absolute; inset-inline-start: 4px; top: 9px; color: var(--text-secondary); font-size: 0.86em; }
+    .pmp-chip { min-height: 34px; padding: 4px 9px; }
+    .pmp-prev { min-width: 0; font-size: 0.9em; }
+    .pmp-prev th, .pmp-prev td { padding: 5px 6px; }
+}
+
+/* production on a day (OP-57): in the month, under the month, and in a job's window */
+.pml-day { font-size: 0.72em; line-height: 1.3; color: var(--text-secondary); padding-inline-end: 22px; overflow-wrap: anywhere; flex: none; }
+.pml-day.is-free, .pml-n.is-free { color: var(--success); font-weight: 600; }
+.pml-n { margin-inline-end: 6px; }
+.cal-box .pml-day + .cal-events { margin-top: 5px; }
+.pml-pick { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: flex-end; margin: 0 0 14px; }
+.pml-pick label { display: flex; flex-direction: column; gap: 3px; margin: 0; font-size: 0.85em; color: var(--text-secondary); min-width: 0; }
+.pml-pick select { width: 240px; max-width: 100%; margin: 0; padding: 7px 10px; border-radius: 8px; background: var(--input-bg); border: 1px solid var(--input-border); color: var(--text-primary); font: inherit; }
+.pml-pick .pill-btn { width: auto; margin: 0; }
+.pml-pick p { flex: 1 1 260px; margin: 0; font-size: 0.85em; color: var(--text-secondary); line-height: 1.45; }
+.pml-lists { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--panel-border); color: var(--text-primary); }
+.pml-lists h4 { margin: 0 0 4px; color: var(--text-primary); font-size: 0.95em; }
+.pml-lists ul { display: flex; flex-wrap: wrap; gap: 4px 6px; list-style: none; margin: 0 0 12px; padding: 0; font-size: 0.88em; }
+.pml-lists li { border: 1px solid var(--panel-border); border-radius: 6px; padding: 2px 8px; overflow-wrap: anywhere; }
+.pml-lists .is-free li { border-color: var(--success-border); background: var(--success-bg); }
+.pml-lists small { color: var(--text-secondary); }
+.pml-next { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 0.9em; color: var(--text-secondary); }
+.pml-next[hidden] { display: none; }
+.pml-next > span, .pml-next > p { flex-basis: 100%; margin: 0; }
+.pml-next .pill-btn { width: auto; margin: 0; padding: 4px 10px; }
+
+/* the PM calendar's month (OP-105) */
+.cal-events .pmp-chip { display: flex; width: 100%; box-sizing: border-box; background: transparent; }
+.cal-events .pmp-tag { overflow: hidden; text-overflow: ellipsis; }
+.pmp-day-head { margin: 0 0 5px; color: var(--text-primary); }
+.pm-ovs + .pmp-legend, .cal-grid ~ .pmp-legend { justify-content: center; margin: 14px 0 0; color: var(--text-secondary); align-items: center; }

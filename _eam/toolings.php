@@ -1,4 +1,9 @@
 <?php
+
+
+require_once __DIR__ . '/../inc/i18n.php';   /* __() / __e() below - loaded here, not assumed */
+require_once __DIR__ . '/../inc/csp.php';   /* WCC_CN - the nonce this file's markup carries */
+require_once __DIR__ . '/../inc/csrf.php';   /* the documents dialog posts with the token (DR-07 A16) */
 /**
  * Tooling Registry — 1:1 layout clone of equipment.php
  * Same CSS, same markup skeleton, same column count, same accordion.
@@ -9,34 +14,40 @@ require_once __DIR__ . '/../rbac.php';
 require_perm('view_toolings');
 
 require_once __DIR__ . '/../inc/db.php';
+require_once __DIR__ . '/../inc/pagination.php';
 $pdo = get_wcc_db_connection();
 
+/* OB1.5.0 (P1): was fetch-everything. The bom_count subquery runs once per returned
+   row, so limiting the page also bounds that work. */
+$pg = wcc_page_params(50);
+[$searchSql, $searchBind] = wcc_search_clause($pg['q'], [
+    't.tooling_code', 't.tooling_name', 't.category', 't.tooling_type',
+    't.barcode', 't.asset_tag', 't.serial_number', 't.status', 't.location',
+    'e.equip_name', 'w.name',
+]);
+$joins = ' FROM toolings t
+           LEFT JOIN equipment e ON e.equip_id = t.linked_equip_id
+           LEFT JOIN workshops w ON w.workshop_id = t.workshop_id
+           WHERE t.deleted_at IS NULL' . ($searchSql ? ' AND ' . $searchSql : '');
+$tail  = ' ORDER BY t.tooling_id ASC' . wcc_limit_clause($pg);
+$totalItems = 0;
 try {
-    $stmt = $pdo->query("
-        SELECT t.*,
-               e.equip_name AS linked_equip_name,
-               w.name AS workshop_name,
-               (SELECT COUNT(*) FROM tooling_bom b WHERE b.tooling_id = t.tooling_id) AS bom_count
-        FROM toolings t
-        LEFT JOIN equipment e ON e.equip_id = t.linked_equip_id
-        LEFT JOIN workshops w ON w.workshop_id = t.workshop_id
-        WHERE t.deleted_at IS NULL
-        ORDER BY t.tooling_id ASC
-    ");
+    $c = $pdo->prepare('SELECT COUNT(*)' . $joins); $c->execute($searchBind);
+    $totalItems = (int)$c->fetchColumn();
+    $stmt = $pdo->prepare('SELECT t.*, e.equip_name AS linked_equip_name, w.name AS workshop_name,
+        (SELECT COUNT(*) FROM tooling_bom b WHERE b.tooling_id = t.tooling_id) AS bom_count' . $joins . $tail);
+    $stmt->execute($searchBind);
     $items = $stmt->fetchAll(PDO::FETCH_ASSOC);
 } catch (PDOException $e) {
+    /* tooling_bom absent - same query without the count */
     try {
-        $stmt = $pdo->query("
-            SELECT t.*, e.equip_name AS linked_equip_name, w.name AS workshop_name, 0 AS bom_count
-            FROM toolings t
-            LEFT JOIN equipment e ON e.equip_id = t.linked_equip_id
-            LEFT JOIN workshops w ON w.workshop_id = t.workshop_id
-            WHERE t.deleted_at IS NULL
-            ORDER BY t.tooling_id ASC
-        ");
+        $c = $pdo->prepare('SELECT COUNT(*)' . $joins); $c->execute($searchBind);
+        $totalItems = (int)$c->fetchColumn();
+        $stmt = $pdo->prepare('SELECT t.*, e.equip_name AS linked_equip_name, w.name AS workshop_name, 0 AS bom_count' . $joins . $tail);
+        $stmt->execute($searchBind);
         $items = $stmt->fetchAll(PDO::FETCH_ASSOC);
     } catch (PDOException $e2) {
-        wcc_user_error('Could not load tooling data.', $e2->getMessage());
+        wcc_user_error(__('error.load.tooling'), $e2->getMessage());
     }
 }
 
@@ -48,10 +59,10 @@ $statusClass = [
     'Retired'         => 'badge-normal',
 ];
 
-$page_title = __('tooling.registry_title');
+$page_title = __('nav.tooling');
 require_once __DIR__ . '/../inc/head.php';
 ?>
-    <style>
+    <style nonce="<?= WCC_CN ?>">
         /* EXACT copy of equipment.php page styles — do not add table width hacks */
         #ledgerSearch { width: min(360px, 100%); }
         .layer-panel {
@@ -82,14 +93,7 @@ require_once __DIR__ . '/../inc/head.php';
             font-family: monospace;
         }
 
-        /* Draggable Search Bar styling */
-        .search-container {
-            margin-bottom: 20px;
-            display: flex;
-            justify-content: flex-end;
-            align-items: center;
-            gap: 15px;
-        }
+        
         .search-input {
             padding: 10px 15px;
             border-radius: 20px;
@@ -103,36 +107,7 @@ require_once __DIR__ . '/../inc/head.php';
             outline: none;
             border-color: var(--text-accent);
         }
-        /* Token Filter Styles */
-        .filter-token {
-            background: var(--panel-bg);
-            border: 1px solid var(--text-accent);
-            border-radius: 16px;
-            padding: 4px 12px;
-            font-size: 0.85em;
-            color: var(--text-primary);
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            box-shadow: 0 2px 5px rgba(0,0,0,0.1);
-            backdrop-filter: blur(10px);
-            animation: fadeIn 0.2s ease-out;
-        }
-        .filter-token span {
-            font-weight: bold;
-            color: var(--text-accent);
-        }
-        .filter-token-close {
-            cursor: pointer;
-            color: var(--danger);
-            font-weight: bold;
-            transition: transform 0.2s;
-        }
-        .filter-token-close:hover {
-            transform: scale(1.2);
-        }
-        @keyframes fadeIn {
-            from { opacity: 0; transform: translateY(-5px); }
+        
             to { opacity: 1; transform: translateY(0); }
         }
         .cal-overdue { color: var(--danger); font-weight: 700; }
@@ -140,60 +115,19 @@ require_once __DIR__ . '/../inc/head.php';
         /* Candy pills for calibration due (override active/inactive confusion) */
         .cal-pill { padding: 2px 8px; border-radius: 10px; font-size: 0.8em; display: inline-block; }
     </style>
-    <script>
-        // Draggable Search Filter Logic (Tokenized) — same as equipment.php
-        let activeFilters = [];
-        let filterIdCounter = 0;
-        let activeColumnIndex = -1;
-
-        function getColumnName(index) {
-            let th = document.querySelector("#ledgerTable thead tr").children[index];
-            return th ? (th.innerText || th.textContent).trim() : "Column";
-        }
-
-        function createFilterToken(colIndex, query) {
-            let colName = getColumnName(colIndex);
-            let id = 'filter-' + filterIdCounter++;
-            activeFilters.push({ id: id, colIndex: colIndex, query: query.toUpperCase() });
-
-            let area = document.getElementById('activeFiltersArea');
-            let token = document.createElement('div');
-            token.id = id;
-            token.className = 'filter-token';
-            token.innerHTML = '<span>' + colName + ':</span> ' + query + ' <div class="filter-token-close" onclick="removeFilterToken(\'' + id + '\')">✖</div>';
-            if (typeof wccAppendFilterToken === 'function') { wccAppendFilterToken(area, token); } else { area.appendChild(token); }
-        }
-
-        function removeFilterToken(id) {
-            activeFilters = activeFilters.filter(f => f.id !== id);
-            let token = document.getElementById(id);
-            if (token) token.remove();
+    <script nonce="<?= WCC_CN ?>">
+        
+        function handleSearchInput(ev) {
             filterTable();
         }
 
-        function handleSearchInput(ev) {
-            if (ev.key === 'Enter' && activeColumnIndex > -1 && ev.target.value.trim() !== '') {
-                lockToken();
-            } else {
-                filterTable();
-            }
-        }
-
-        function lockToken() {
-            var input = document.getElementById("ledgerSearch");
-            var query = input.value.trim();
-            if (query !== '' && activeColumnIndex > -1) {
-                createFilterToken(activeColumnIndex, query);
-                input.value = '';
-                resetSearchPosition();
-            }
-        }
-
         function filterTable() {
-            var input = document.getElementById("ledgerSearch");
-            var globalFilter = input.value.toUpperCase();
-            var table = document.getElementById("ledgerTable");
+            var globalInput = document.getElementById("ledgerSearch");
+            var globalFilter = globalInput ? globalInput.value.toUpperCase() : "";
+            var table = document.querySelector(".data-table"); // Find the table
+            if(!table) return;
             var tr = table.getElementsByClassName("parent-row");
+            var colFilters = document.querySelectorAll(".col-filter");
 
             for (let i = 0; i < tr.length; i++) {
                 let matchFound = true;
@@ -206,28 +140,39 @@ require_once __DIR__ . '/../inc/head.php';
                         return txt.indexOf(String(q || '').toUpperCase()) !== -1;
                     };
 
-                for (let f of activeFilters) {
-                    let cell = tds[f.colIndex];
-                    if (cell && !cellMatch(cell, f.query)) {
-                        matchFound = false;
-                        break;
+                // Column filters
+                for (let input of colFilters) {
+                    let colIdx = parseInt(input.getAttribute("data-col"));
+                    let q = input.value.toUpperCase();
+                    if (q !== "") {
+                        let cell = tds[colIdx];
+                        if (cell && !cellMatch(cell, q)) { matchFound = false; break; }
                     }
                 }
 
-                if (matchFound && globalFilter !== "") {
-                    if (activeColumnIndex > -1) {
-                        let cell = tds[activeColumnIndex];
-                        if (cell && !cellMatch(cell, globalFilter)) matchFound = false;
-                    } else {
-                        let globalMatch = false;
-                        for (let j = 0; j < tds.length; j++) {
-                            if (tds[j] && cellMatch(tds[j], globalFilter)) {
-                                globalMatch = true;
-                                break;
-                            }
-                        }
-                        if (!globalMatch) matchFound = false;
+                // Dropdown Candy Filters
+                if (typeof activeCandyFilters !== 'undefined') {
+                    if (matchFound && activeCandyFilters.Workshop && activeCandyFilters.Workshop.length > 0) {
+                        let rPlant = tr[i].getAttribute('data-plant') || '';
+                        if (!activeCandyFilters.Workshop.includes(rPlant)) matchFound = false;
                     }
+                    if (matchFound && activeCandyFilters.Line && activeCandyFilters.Line.length > 0) {
+                        let rLine = tr[i].getAttribute('data-line') || '';
+                        if (!activeCandyFilters.Line.includes(rLine)) matchFound = false;
+                    }
+                    if (matchFound && activeCandyFilters.Category && activeCandyFilters.Category.length > 0) {
+                        let rCat = tr[i].getAttribute('data-cat') || '';
+                        if (!activeCandyFilters.Category.includes(rCat)) matchFound = false;
+                    }
+                }
+
+                // Global filter
+                if (matchFound && globalFilter !== "") {
+                    let globalMatch = false;
+                    for (let j = 0; j < tds.length; j++) {
+                        if (tds[j] && cellMatch(tds[j], globalFilter)) { globalMatch = true; break; }
+                    }
+                    if (!globalMatch) matchFound = false;
                 }
 
                 if (matchFound) {
@@ -243,56 +188,11 @@ require_once __DIR__ . '/../inc/head.php';
             }
         
             if (typeof wccRefreshSearchMatchCount === 'function') {
-                wccRefreshSearchMatchCount(tr, globalFilter !== '' || activeFilters.length > 0);
+                let anyColFilter = Array.from(colFilters).some(inp => inp.value !== "");
+                wccRefreshSearchMatchCount(tr, globalFilter !== '' || anyColFilter);
             }
         }
-
-        function allowDrop(ev) {
-            ev.preventDefault();
-        }
-
-        function dragSearch(ev) {
-            ev.dataTransfer.setData("text", ev.target.id);
-        }
-
-        function dropSearch(ev, thElement) {
-            ev.preventDefault();
-            var container = document.getElementById("searchContainerOrig");
-            var input = document.getElementById("ledgerSearch");
-            var lockBtn = document.getElementById("lockTokenBtn");
-            var colIndex = Array.from(thElement.parentNode.children).indexOf(thElement);
-            var query = input.value.trim();
-
-            if (query !== '') {
-                createFilterToken(colIndex, query);
-                input.value = '';
-                resetSearchPosition();
-            } else {
-                thElement.appendChild(container);
-                container.style.marginTop = '10px';
-                input.style.width = '100%';
-                input.placeholder = 'Type & click 📌 to Lock';
-                activeColumnIndex = colIndex;
-                lockBtn.style.display = 'block';
-                input.focus();
-                filterTable();
-            }
-        }
-
-        function resetSearchPosition() {
-            let wrapper = document.getElementById('searchWrapper');
-            let container = document.getElementById('searchContainerOrig');
-            let input = document.getElementById('ledgerSearch');
-            let lockBtn = document.getElementById('lockTokenBtn');
-
-            wrapper.appendChild(container);
-            container.style.marginTop = '0';
-            input.style.width = '';
-            input.placeholder = (typeof t === 'function' ? t('search.placeholder_tooling') : 'Search by name, code, tag... (Drag to column)');
-            lockBtn.style.display = 'none';
-            activeColumnIndex = -1;
-            filterTable();
-        }
+    
     
         // search match count init — show total on load
         (function () {
@@ -307,31 +207,40 @@ require_once __DIR__ . '/../inc/head.php';
         })();
     </script>
 <?php include __DIR__ . '/../nav.php'; ?>
-    <div class="dashboard-container">
+    <main class="dashboard-container">
         <div class="page-header">
-            <h1><?= __e('tooling.registry_title') ?></h1>
+            <h1><?= __e('nav.tooling') ?></h1>
             <div id="searchWrapper">
-                <div id="searchContainerOrig" style="display:inline-block; position:relative; width:100%;" draggable="true" ondragstart="dragSearch(event)">
-                    <span style="position:absolute; left:12px; top:50%; transform:translateY(-50%); color:var(--text-secondary); pointer-events:none; font-size:1.1em;" aria-hidden="true">🔍</span>
-                        <input type="text" id="ledgerSearch" aria-label="<?= __e('search.aria_tooling') ?>" style="padding:8px 35px 8px 35px; border-radius:20px; border: 1px solid var(--text-accent); background:var(--input-bg); color:var(--text-primary); transition: all 0.3s; box-sizing: border-box;" onkeyup="handleSearchInput(event)" placeholder="<?= __e('search.placeholder_tooling') ?>"
-                        ondblclick="resetSearchPosition()">
-                    <span id="lockTokenBtn" onclick="lockToken()" style="display:none; position:absolute; right:10px; top:50%; transform:translateY(-50%); cursor:pointer; font-size:1.1em; transition: transform 0.2s;" title="Lock Token" onmouseover="this.style.transform='translateY(-50%) scale(1.2)'" onmouseout="this.style.transform='translateY(-50%) scale(1)'">🔒</span>
+                <div id="searchContainerOrig" data-cn="<?= WCC_CN ?>" data-css="display:inline-block; position:relative; width:100%;" >
+                    <span data-cn="<?= WCC_CN ?>" data-css="position:absolute; left:12px; top:50%; transform:translateY(-50%); color:var(--text-secondary); pointer-events:none; font-size:1.1em;" aria-hidden="true">🔍</span>
+                        <input type="text" id="ledgerSearch" aria-label="<?= __e('search.aria_tooling') ?>" data-cn="<?= WCC_CN ?>" data-css="padding:8px 35px 8px 35px; border-radius:20px; border: 1px solid var(--text-accent); background:var(--input-bg); color:var(--text-primary); transition: all 0.3s; box-sizing: border-box;" data-on-keyup="handleSearchInput(event)" placeholder="<?= __e('search.placeholder_tooling') ?>"
+                        >
+                    
                 </div>
             </div>
         </div>
-        <div id="activeFiltersArea" style="display:flex; gap:8px; margin-bottom:15px; flex-wrap:wrap; min-height:30px; align-items:center;">
+        <div id="activeFiltersArea" data-cn="<?= WCC_CN ?>" data-css="display:flex; gap:8px; margin-bottom:15px; flex-wrap:wrap; min-height:30px; align-items:center;">
             <span id="searchMatchCount" class="search-match-count" aria-live="polite"></span>
         </div>
+        <?= wcc_pager_html($pg, $totalItems, 'toolings') ?>
         <table class="data-table" id="ledgerTable">
             <thead>
                 <tr>
                     <!-- Same 6-column layout as equipment.php (Name | Code | Category | Status | Plant/Equip | Meta) -->
-                    <th ondrop="dropSearch(event, this)" ondragover="allowDrop(event)">Tooling Name</th>
-                    <th ondrop="dropSearch(event, this)" ondragover="allowDrop(event)">Code</th>
-                    <th ondrop="dropSearch(event, this)" ondragover="allowDrop(event)">Category</th>
-                    <th ondrop="dropSearch(event, this)" ondragover="allowDrop(event)">Status</th>
-                    <th ondrop="dropSearch(event, this)" ondragover="allowDrop(event)">Equipment / Location</th>
-                    <th ondrop="dropSearch(event, this)" ondragover="allowDrop(event)">Cal. due</th>
+                    <th  class="col-main"><?= __e('eam.toolings.tooling_name') ?></th>
+                    <th  class="col-min"><?= __e('eam.toolings.code') ?></th>
+                    <th  class="col-min"><?= __e('eam.toolings.category') ?></th>
+                    <th  class="col-min"><?= __e('eam.toolings.status') ?></th>
+                    <th  class="col-min"><?= __e('eam.toolings.equipment_location') ?></th>
+                    <th  class="col-min"><?= __e('eam.toolings.cal_due') ?></th>
+                </tr>
+                <tr class="filter-row">
+                    <th><input type="text" class="col-filter" data-col="0" placeholder="<?= __e('eam.toolings.filter') ?>" data-cn="<?= WCC_CN ?>" data-on-keyup="filterTable()" data-css="width:100%; box-sizing:border-box; padding:4px; border-radius:4px; border:1px solid var(--panel-border); background:rgba(0,0,0,0.1); color:var(--text-primary);"></th>
+                    <th><input type="text" class="col-filter" data-col="1" placeholder="<?= __e('eam.toolings.filter') ?>" data-cn="<?= WCC_CN ?>" data-on-keyup="filterTable()" data-css="width:100%; box-sizing:border-box; padding:4px; border-radius:4px; border:1px solid var(--panel-border); background:rgba(0,0,0,0.1); color:var(--text-primary);"></th>
+                    <th><input type="text" class="col-filter" data-col="2" placeholder="<?= __e('eam.toolings.filter') ?>" data-cn="<?= WCC_CN ?>" data-on-keyup="filterTable()" data-css="width:100%; box-sizing:border-box; padding:4px; border-radius:4px; border:1px solid var(--panel-border); background:rgba(0,0,0,0.1); color:var(--text-primary);"></th>
+                    <th><input type="text" class="col-filter" data-col="3" placeholder="<?= __e('eam.toolings.filter') ?>" data-cn="<?= WCC_CN ?>" data-on-keyup="filterTable()" data-css="width:100%; box-sizing:border-box; padding:4px; border-radius:4px; border:1px solid var(--panel-border); background:rgba(0,0,0,0.1); color:var(--text-primary);"></th>
+                    <th><input type="text" class="col-filter" data-col="4" placeholder="<?= __e('eam.toolings.filter') ?>" data-cn="<?= WCC_CN ?>" data-on-keyup="filterTable()" data-css="width:100%; box-sizing:border-box; padding:4px; border-radius:4px; border:1px solid var(--panel-border); background:rgba(0,0,0,0.1); color:var(--text-primary);"></th>
+                    <th><input type="text" class="col-filter" data-col="5" placeholder="<?= __e('eam.toolings.filter') ?>" data-cn="<?= WCC_CN ?>" data-on-keyup="filterTable()" data-css="width:100%; box-sizing:border-box; padding:4px; border-radius:4px; border:1px solid var(--panel-border); background:rgba(0,0,0,0.1); color:var(--text-primary);"></th>
                 </tr>
             </thead>
             <tbody>
@@ -342,7 +251,7 @@ require_once __DIR__ . '/../inc/head.php';
                     $cal = $i['calibration_due'] ?? null;
                     $calClass = '';
                     $calPill = 'status-closed'; // green when on track
-                    $calLabel = !empty($cal) ? $cal : 'N/A';
+                    $calLabel = !empty($cal) ? $cal : __('common.na');
                     if ($cal) {
                         $ts = strtotime($cal . ' 23:59:59');
                         if ($ts !== false && $ts < time()) {
@@ -355,61 +264,61 @@ require_once __DIR__ . '/../inc/head.php';
                         }
                     }
                     $equipLoc = trim(
-                        (!empty($i['linked_equip_name']) ? $i['linked_equip_name'] : 'Unallocated')
+                        (!empty($i['linked_equip_name']) ? $i['linked_equip_name'] : __('eam.setup_vault_toolings.unallocated_value'))
                         . ' / '
-                        . (!empty($i['location']) ? $i['location'] : 'N/A')
+                        . (!empty($i['location']) ? $i['location'] : __('common.na'))
                     );
                 ?>
-                <tr class="parent-row" data-id="<?= $cid ?>">
-                    <td style="font-weight:bold; color: var(--text-accent);">
+                <tr class="parent-row" data-id="<?= htmlspecialchars((string)($cid), ENT_QUOTES, 'UTF-8') ?>">
+                    <td data-cn="<?= WCC_CN ?>" data-css="font-weight:bold; color: var(--text-accent);">
                         <span class="row-arrow">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
                         </span>
                         <?= htmlspecialchars($i['tooling_name'] ?? '') ?>
-                        <span style="display:none;"><?= htmlspecialchars($i['barcode'] ?? '') ?> <?= htmlspecialchars($i['asset_tag'] ?? '') ?></span>
+                        <span data-cn="<?= WCC_CN ?>" data-css="display:none;"><?= htmlspecialchars($i['barcode'] ?? '') ?> <?= htmlspecialchars($i['asset_tag'] ?? '') ?></span>
                     </td>
-                    <td style="font-family: monospace; font-size: 0.8em; color: var(--text-secondary);"><?= htmlspecialchars(!empty($i['tooling_code']) ? $i['tooling_code'] : 'N/A') ?></td>
-                    <td><?= htmlspecialchars(!empty($i['category']) ? $i['category'] : 'N/A') ?></td>
-                    <td data-search="|<?= htmlspecialchars(strtoupper($st)) ?>|<?= htmlspecialchars(str_replace(' ', '', strtoupper($st))) ?>|">
-                        <span class="<?= $badge ?> prio-badge"><?= htmlspecialchars($st) ?></span>
+                    <td data-cn="<?= WCC_CN ?>" data-css="font-family: monospace; font-size: 0.8em; color: var(--text-secondary);"><?= htmlspecialchars(!empty($i['tooling_code']) ? $i['tooling_code'] : __('common.na')) ?></td>
+                    <td><?= !empty($i['category']) ? htmlspecialchars(__enum('tooling.category', $i['category'])) : __e('common.na') ?></td>
+                    <td data-search="|<?= htmlspecialchars(strtoupper($st)) ?>|<?= htmlspecialchars(str_replace(' ', '', strtoupper($st))) ?>|<?= htmlspecialchars(mb_strtoupper(__enum('tooling.status', $st))) ?>|">
+                        <span class="<?= htmlspecialchars((string)($badge), ENT_QUOTES, 'UTF-8') ?> prio-badge"><?= htmlspecialchars(__enum('tooling.status', $st)) ?></span>
                     </td>
                     <td><?= htmlspecialchars($equipLoc) ?></td>
                     <td data-search="|<?= htmlspecialchars(strtoupper(preg_replace('/\s*⚠\s*/u', '', $calLabel))) ?>|<?= $calClass === 'cal-overdue' ? 'OVERDUE|WARN|WARNING|' : ($calClass === 'cal-soon' ? 'SOON|DUE SOON|' : '') ?><?= htmlspecialchars(strtoupper($calLabel)) ?>|">
-                        <span class="cal-pill <?= $calPill ?> <?= $calClass ?>"><?= htmlspecialchars($calLabel) ?></span>
+                        <span class="cal-pill <?= htmlspecialchars((string)($calPill), ENT_QUOTES, 'UTF-8') ?> <?= htmlspecialchars((string)($calClass), ENT_QUOTES, 'UTF-8') ?>"><?= htmlspecialchars($calLabel) ?></span>
                     </td>
                 </tr>
-                <tr id="acc-<?= $cid ?>" class="child-row">
+                <tr id="acc-<?= htmlspecialchars((string)($cid), ENT_QUOTES, 'UTF-8') ?>" class="child-row">
                     <td colspan="12">
-                        <div class="child-content" style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 20px;">
+                        <div class="child-content" data-cn="<?= WCC_CN ?>" data-css="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 20px;">
 
                             <div class="layer-panel">
-                                <h4>Identity & OEM Context</h4>
-                                <div class="data-pair"><strong>Code:</strong> <span><?= htmlspecialchars(!empty($i['tooling_code']) ? $i['tooling_code'] : 'N/A') ?></span></div>
-                                <div class="data-pair"><strong>Type:</strong> <span><?= htmlspecialchars(!empty($i['tooling_type']) ? $i['tooling_type'] : 'N/A') ?></span></div>
-                                <div class="data-pair"><strong>Barcode:</strong> <span><?= htmlspecialchars(!empty($i['barcode']) ? $i['barcode'] : 'N/A') ?></span></div>
-                                <div class="data-pair"><strong>Asset Tag:</strong> <span><?= htmlspecialchars(!empty($i['asset_tag']) ? $i['asset_tag'] : 'N/A') ?></span></div>
-                                <div class="data-pair"><strong>OEM Brand:</strong> <span><?= htmlspecialchars(!empty($i['oem_brand']) ? $i['oem_brand'] : 'N/A') ?></span></div>
-                                <div class="data-pair"><strong>OEM Model:</strong> <span><?= htmlspecialchars(!empty($i['oem_model']) ? $i['oem_model'] : 'N/A') ?></span></div>
-                                <div class="data-pair"><strong>Serial No:</strong> <span><?= htmlspecialchars(!empty($i['serial_number']) ? $i['serial_number'] : 'N/A') ?></span></div>
+                                <h4><?= __e('eam.toolings.identity_oem_context') ?></h4>
+                                <div class="data-pair"><strong><?= __e('eam.toolings.code_label') ?>:</strong> <span><?= htmlspecialchars(!empty($i['tooling_code']) ? $i['tooling_code'] : __('common.na')) ?></span></div>
+                                <div class="data-pair"><strong><?= __e('eam.setup_vault_toolings.type_label') ?>:</strong> <span><?= htmlspecialchars(!empty($i['tooling_type']) ? $i['tooling_type'] : __('common.na')) ?></span></div>
+                                <div class="data-pair"><strong><?= __e('eam.setup_vault_toolings.barcode') ?>:</strong> <span><?= htmlspecialchars(!empty($i['barcode']) ? $i['barcode'] : __('common.na')) ?></span></div>
+                                <div class="data-pair"><strong><?= __e('eam.setup_vault_toolings.asset_tag') ?>:</strong> <span><?= htmlspecialchars(!empty($i['asset_tag']) ? $i['asset_tag'] : __('common.na')) ?></span></div>
+                                <div class="data-pair"><strong><?= __e('eam.setup_vault_toolings.oem_brand') ?>:</strong> <span><?= htmlspecialchars(!empty($i['oem_brand']) ? $i['oem_brand'] : __('common.na')) ?></span></div>
+                                <div class="data-pair"><strong><?= __e('eam.setup_vault_toolings.oem_model') ?>:</strong> <span><?= htmlspecialchars(!empty($i['oem_model']) ? $i['oem_model'] : __('common.na')) ?></span></div>
+                                <div class="data-pair"><strong><?= __e('eam.toolings.serial_no') ?>:</strong> <span><?= htmlspecialchars(!empty($i['serial_number']) ? $i['serial_number'] : __('common.na')) ?></span></div>
                             </div>
 
                             <div class="layer-panel">
-                                <h4>Allocation</h4>
-                                <div class="data-pair"><strong>Equipment:</strong> <span><?= htmlspecialchars(!empty($i['linked_equip_name']) ? $i['linked_equip_name'] : 'Unallocated') ?></span></div>
-                                <div class="data-pair"><strong>Location:</strong> <span><?= htmlspecialchars(!empty($i['location']) ? $i['location'] : 'N/A') ?></span></div>
-                                <div class="data-pair"><strong>Workshop:</strong> <span><?= htmlspecialchars(!empty($i['workshop_name']) ? $i['workshop_name'] : 'N/A') ?></span></div>
-                                <div class="data-pair"><strong>Owner Dept:</strong> <span><?= htmlspecialchars(!empty($i['owner_dept']) ? $i['owner_dept'] : 'N/A') ?></span></div>
-                                <div class="data-pair"><strong>Condition:</strong> <span><?= htmlspecialchars(!empty($i['condition_rating']) ? $i['condition_rating'] : 'N/A') ?></span></div>
-                                <div class="data-pair"><strong>BOM Spares:</strong> <span><a href="#" style="color: var(--text-accent);" onclick="openBOMModal(<?= $cid ?>, '<?= htmlspecialchars(addslashes($i['tooling_name'] ?? '')) ?>'); return false;">View Linked Parts</a><?php if ((int)($i['bom_count'] ?? 0) > 0): ?> <span style="color:var(--text-secondary);">(<?= (int)$i['bom_count'] ?>)</span><?php endif; ?></span></div>
-                                <div class="data-pair"><strong>Documents:</strong> <span><a href="#" style="color: var(--text-accent);" onclick="openToolingDocsModal(<?= $cid ?>, '<?= htmlspecialchars(addslashes($i['tooling_name'] ?? '')) ?>'); return false;">View docs</a></span></div>
+                                <h4><?= __e('eam.toolings.allocation') ?></h4>
+                                <div class="data-pair"><strong><?= __e('eam.toolings.equipment_label') ?>:</strong> <span><?= htmlspecialchars(!empty($i['linked_equip_name']) ? $i['linked_equip_name'] : __('eam.setup_vault_toolings.unallocated_value')) ?></span></div>
+                                <div class="data-pair"><strong><?= __e('common.location') ?>:</strong> <span><?= htmlspecialchars(!empty($i['location']) ? $i['location'] : __('common.na')) ?></span></div>
+                                <div class="data-pair"><strong><?= __e('filter.workshop') ?>:</strong> <span><?= htmlspecialchars(!empty($i['workshop_name']) ? $i['workshop_name'] : __('common.na')) ?></span></div>
+                                <div class="data-pair"><strong><?= __e('eam.setup_vault_toolings.owner_dept') ?>:</strong> <span><?= htmlspecialchars(!empty($i['owner_dept']) ? $i['owner_dept'] : __('common.na')) ?></span></div>
+                                <div class="data-pair"><strong><?= __e('eam.setup_vault_toolings.condition') ?>:</strong> <span><?= !empty($i['condition_rating']) ? htmlspecialchars(__enum('tooling.condition', $i['condition_rating'])) : __e('common.na') ?></span></div>
+                                <div class="data-pair"><strong><?= __e('eam.equipment.bom_spares') ?>:</strong> <span><a href="#" data-cn="<?= WCC_CN ?>" data-css="color: var(--text-accent);" data-on-click="openBOMModal(<?= $cid ?>, '<?= htmlspecialchars(addslashes($i['tooling_name'] ?? '')) ?>'); return false;"><?= __e('eam.equipment.view_linked_parts') ?></a><?php if ((int)($i['bom_count'] ?? 0) > 0): ?> <span data-cn="<?= WCC_CN ?>" data-css="color:var(--text-secondary);">(<?= (int)$i['bom_count'] ?>)</span><?php endif; ?></span></div>
+                                <div class="data-pair"><strong><?= __e('eam.setup_vault_toolings.documents') ?>:</strong> <span><a href="#" data-cn="<?= WCC_CN ?>" data-css="color: var(--text-accent);" data-on-click="openToolingDocsModal(<?= (int)$cid ?>, <?= wcc_jsa((string)($i['tooling_name'] ?? '')) ?>); return false;"><?= __e('eam.toolings.view_docs') ?></a></span></div>
                             </div>
 
                             <div class="layer-panel">
-                                <h4>Metrology & Notes</h4>
-                                <div class="data-pair"><strong>Last Cal:</strong> <span><?= htmlspecialchars(!empty($i['last_calibration']) ? $i['last_calibration'] : 'N/A') ?></span></div>
-                                <div class="data-pair"><strong>Cal Due:</strong> <span class="cal-pill <?= $calPill ?> <?= $calClass ?>"><?= htmlspecialchars($calLabel) ?></span></div>
-                                <div class="data-pair"><strong>Purchase:</strong> <span><?= htmlspecialchars(!empty($i['purchase_date']) ? $i['purchase_date'] : 'N/A') ?><?= isset($i['cost']) && $i['cost'] !== null && $i['cost'] !== '' ? ' · $' . number_format((float)$i['cost'], 2) : '' ?></span></div>
-                                <div class="data-pair"><strong>Notes:</strong> <span style="font-family:inherit;"><?= htmlspecialchars(!empty($i['notes']) ? $i['notes'] : 'N/A') ?></span></div>
+                                <h4><?= __e('eam.toolings.metrology_notes') ?></h4>
+                                <div class="data-pair"><strong><?= __e('eam.setup_vault_toolings.last_cal') ?>:</strong> <span><?= htmlspecialchars(!empty($i['last_calibration']) ? $i['last_calibration'] : __('common.na')) ?></span></div>
+                                <div class="data-pair"><strong><?= __e('eam.setup_vault_toolings.cal_due') ?>:</strong> <span class="cal-pill <?= htmlspecialchars((string)($calPill), ENT_QUOTES, 'UTF-8') ?> <?= htmlspecialchars((string)($calClass), ENT_QUOTES, 'UTF-8') ?>"><?= htmlspecialchars($calLabel) ?></span></div>
+                                <div class="data-pair"><strong><?= __e('eam.setup_vault_toolings.purchase') ?>:</strong> <span><?= htmlspecialchars(!empty($i['purchase_date']) ? $i['purchase_date'] : __('common.na')) ?><?= isset($i['cost']) && $i['cost'] !== null && $i['cost'] !== '' ? ' · $' . number_format((float)$i['cost'], 2) : '' ?></span></div>
+                                <div class="data-pair"><strong><?= __e('eam.setup_vault_toolings.notes') ?>:</strong> <span data-cn="<?= WCC_CN ?>" data-css="font-family:inherit;"><?= htmlspecialchars(!empty($i['notes']) ? $i['notes'] : __('common.na')) ?></span></div>
                             </div>
 
                         </div>
@@ -418,46 +327,46 @@ require_once __DIR__ . '/../inc/head.php';
                 <?php endforeach; ?>
             </tbody>
         </table>
-    </div>
+    </main>
 
 <!-- BOM Modal — same pattern as equipment.php -->
-<div id="wccBomModal" class="wcc-modal" style="display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.6); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); z-index: 9999; align-items: center; justify-content: center;">
-    <div class="wcc-modal-content" style="background: var(--panel-bg); border: 1px solid rgba(255,255,255,0.1); border-radius: 16px; padding: 30px; width: 90%; max-width: 600px; box-shadow: 0 15px 40px rgba(0,0,0,0.4);">
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
-            <h3 id="bomModalTitle" style="margin: 0; color: var(--text-accent);">Linked BOM Spares</h3>
-            <button type="button" onclick="document.getElementById('wccBomModal').style.display='none'" style="background: none; border: none; color: var(--text-secondary); cursor: pointer; font-size: 1.5em; line-height: 1;">&times;</button>
+<div id="wccBomModal" class="wcc-modal" data-cn="<?= WCC_CN ?>" data-css="display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.6); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); z-index: 9999; align-items: center; justify-content: center;">
+    <div class="wcc-modal-content" data-cn="<?= WCC_CN ?>" data-css="background: var(--panel-bg); border: 1px solid rgba(255,255,255,0.1); border-radius: 16px; padding: 30px; width: 90%; max-width: 600px; box-shadow: 0 15px 40px rgba(0,0,0,0.4);">
+        <div data-cn="<?= WCC_CN ?>" data-css="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
+            <h3 id="bomModalTitle" data-cn="<?= WCC_CN ?>" data-css="margin: 0; color: var(--text-accent);"><?= __e('eam.equipment.linked_bom_spares') ?></h3>
+            <button type="button" data-cn="<?= WCC_CN ?>" data-on-click="document.getElementById('wccBomModal').style.display='none'" data-css="background: none; border: none; color: var(--text-secondary); cursor: pointer; font-size: 1.5em; line-height: 1;">&times;</button>
         </div>
-        <input type="text" id="bomSearch" placeholder="<?= __e('search.placeholder_linked_parts') ?>" style="width: 100%; padding: 10px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.1); background: rgba(0,0,0,0.2); color: white; margin-bottom: 15px; box-sizing: border-box;" onkeyup="filterBOM()">
-        <div style="max-height: 400px; overflow-y: auto;">
-            <table class="wcc-table" style="width: 100%; text-align: left;">
-                <thead><tr><th style="padding: 10px; border-bottom: 1px solid var(--panel-border);">Part Name</th><th style="padding: 10px; border-bottom: 1px solid var(--panel-border);">SKU</th><th style="padding: 10px; border-bottom: 1px solid var(--panel-border);">Qty</th></tr></thead>
+        <input type="text" id="bomSearch" aria-label="<?= __e('eam.toolings.search_linked_parts') ?>" placeholder="<?= __e('search.placeholder_linked_parts') ?>" data-cn="<?= WCC_CN ?>" data-css="width: 100%; padding: 10px; border-radius: 6px; border: 1px solid var(--panel-border); background: var(--input-bg); color: var(--text-primary); margin-bottom: 15px; box-sizing: border-box;" data-on-keyup="filterBOM()">
+        <div data-cn="<?= WCC_CN ?>" data-css="max-height: 400px; overflow-y: auto;">
+            <table class="wcc-table" data-cn="<?= WCC_CN ?>" data-css="width: 100%; text-align: left;">
+                <thead><tr><th data-cn="<?= WCC_CN ?>" data-css="padding: 10px; border-bottom: 1px solid var(--panel-border);"><?= __e('eam.vault_equipment.part_name') ?></th><th data-cn="<?= WCC_CN ?>" data-css="padding: 10px; border-bottom: 1px solid var(--panel-border);">SKU</th><th data-cn="<?= WCC_CN ?>" data-css="padding: 10px; border-bottom: 1px solid var(--panel-border);"><?= __e('eam.equipment.qty') ?></th></tr></thead>
                 <tbody id="bomTableBody">
-                    <tr><td colspan="3" style="text-align: center; padding: 20px;">Loading...</td></tr>
+                    <tr><td colspan="3" data-cn="<?= WCC_CN ?>" data-css="text-align: center; padding: 20px;"><?= __e('common.loading') ?></td></tr>
                 </tbody>
             </table>
         </div>
     </div>
 </div>
 
-<!-- Documents Modal (read-only — upload from vault) -->
-<div id="wccDocsModal" class="wcc-modal" style="display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.6); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); z-index: 9999; align-items: center; justify-content: center;">
-    <div class="wcc-modal-content" style="background: var(--panel-bg); border: 1px solid rgba(255,255,255,0.1); border-radius: 16px; padding: 30px; width: 90%; max-width: 600px; box-shadow: 0 15px 40px rgba(0,0,0,0.4);">
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
-            <h3 id="docsModalTitle" style="margin: 0; color: var(--text-accent);">Tooling Documents</h3>
-            <button type="button" onclick="document.getElementById('wccDocsModal').style.display='none'" style="background: none; border: none; color: var(--text-secondary); cursor: pointer; font-size: 1.5em; line-height: 1;">&times;</button>
+<!-- Documents Modal: the list; manage_toolings uploads and deletes here (DR-07 A16) -->
+<div id="wccDocsModal" class="wcc-modal" data-cn="<?= WCC_CN ?>" data-css="display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.6); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); z-index: 9999; align-items: center; justify-content: center;">
+    <div class="wcc-modal-content" data-cn="<?= WCC_CN ?>" data-css="background: var(--panel-bg); border: 1px solid rgba(255,255,255,0.1); border-radius: 16px; padding: 30px; width: 90%; max-width: 600px; box-shadow: 0 15px 40px rgba(0,0,0,0.4);">
+        <div data-cn="<?= WCC_CN ?>" data-css="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
+            <h3 id="docsModalTitle" data-cn="<?= WCC_CN ?>" data-css="margin: 0; color: var(--text-accent);"><?= __e('eam.toolings.tooling_documents') ?></h3>
+            <button type="button" data-cn="<?= WCC_CN ?>" data-on-click="document.getElementById('wccDocsModal').style.display='none'" data-css="background: none; border: none; color: var(--text-secondary); cursor: pointer; font-size: 1.5em; line-height: 1;">&times;</button>
         </div>
-        <div style="max-height: 400px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px;" id="docsListContainer">
-            <div style="text-align: center; padding: 20px; color: var(--text-secondary);">Loading...</div>
+        <div data-cn="<?= WCC_CN ?>" data-css="max-height: 400px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px;" id="docsListContainer">
+            <div data-cn="<?= WCC_CN ?>" data-css="text-align: center; padding: 20px; color: var(--text-secondary);"><?= __e('common.loading') ?></div>
         </div>
     </div>
 </div>
 
-<script>
+<script nonce="<?= WCC_CN ?>">
     // Same modal pattern as equipment.php — fetch live BOM via API
     async function openBOMModal(toolingId, toolingName) {
-        document.getElementById('bomModalTitle').innerText = 'Linked BOM: ' + toolingName;
+        document.getElementById('bomModalTitle').innerText = t('eam.equipment.linked_bom_for', { name: toolingName });
         document.getElementById('wccBomModal').style.display = 'flex';
-        document.getElementById('bomTableBody').innerHTML = '<tr><td colspan="3" style="text-align: center; padding: 20px;">Loading...</td></tr>';
+        document.getElementById('bomTableBody').innerHTML = '<tr><td colspan="3" data-cn="<?= WCC_CN ?>" data-css="text-align: center; padding: 20px;">' + escapeHtml(t('common.loading')) + '</td></tr>';
         document.getElementById('bomSearch').value = '';
 
         try {
@@ -465,25 +374,25 @@ require_once __DIR__ . '/../inc/head.php';
             const result = await resp.json();
             if (result.status === 'success') {
                 if (!result.data || result.data.length === 0) {
-                    document.getElementById('bomTableBody').innerHTML = '<tr><td colspan="3" style="text-align: center; padding: 20px; color: var(--text-secondary);">No linked parts found.</td></tr>';
+                    document.getElementById('bomTableBody').innerHTML = '<tr><td colspan="3" data-cn="<?= WCC_CN ?>" data-css="text-align: center; padding: 20px; color: var(--text-secondary);">' + escapeHtml(t('eam.equipment.no_linked_parts')) + '</td></tr>';
                     return;
                 }
                 let html = '';
-                const esc = (typeof escapeHtml === 'function') ? escapeHtml : (s) => String(s ?? '');
+                const esc = (typeof escapeHtml === 'function') ? escapeHtml : (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
                 result.data.forEach(p => {
                     html += `<tr>
-                        <td style="padding: 10px; border-bottom: 1px solid var(--panel-border); color: white;">${esc(p.part_name)}</td>
-                        <td style="padding: 10px; border-bottom: 1px solid var(--panel-border); color: var(--text-secondary);">${esc(p.sku)}</td>
-                        <td style="padding: 10px; border-bottom: 1px solid var(--panel-border); color: var(--text-secondary);">${esc(p.quantity)}</td>
+                        <td data-cn="<?= WCC_CN ?>" data-css="padding: 10px; border-bottom: 1px solid var(--panel-border); color: var(--text-primary);">${esc(p.part_name)}</td>
+                        <td data-cn="<?= WCC_CN ?>" data-css="padding: 10px; border-bottom: 1px solid var(--panel-border); color: var(--text-secondary);">${esc(p.sku)}</td>
+                        <td data-cn="<?= WCC_CN ?>" data-css="padding: 10px; border-bottom: 1px solid var(--panel-border); color: var(--text-secondary);">${esc(p.quantity)}</td>
                     </tr>`;
                 });
                 document.getElementById('bomTableBody').innerHTML = html;
             } else {
-                const esc = (typeof escapeHtml === 'function') ? escapeHtml : (s) => String(s ?? '');
-                document.getElementById('bomTableBody').innerHTML = `<tr><td colspan="3" style="text-align: center; color: #ef4444;">${esc(result.message)}</td></tr>`;
+                const esc = (typeof escapeHtml === 'function') ? escapeHtml : (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+                document.getElementById('bomTableBody').innerHTML = `<tr><td colspan="3" data-cn="<?= WCC_CN ?>" data-css="text-align: center; color: #ef4444;">${esc(result.message)}</td></tr>`;
             }
         } catch (e) {
-            document.getElementById('bomTableBody').innerHTML = `<tr><td colspan="3" style="text-align: center; color: #ef4444;">Error loading BOM</td></tr>`;
+            document.getElementById('bomTableBody').innerHTML = `<tr><td colspan="3" data-cn="<?= WCC_CN ?>" data-css="text-align: center; color: #ef4444;">${escapeHtml(t('eam.equipment.error_loading_bom'))}</td></tr>`;
         }
     }
 
@@ -497,47 +406,13 @@ require_once __DIR__ . '/../inc/head.php';
         }
     }
 
-    async function openToolingDocsModal(toolingId, toolingName) {
-        document.getElementById('docsModalTitle').innerText = 'Documents: ' + toolingName;
-        document.getElementById('wccDocsModal').style.display = 'flex';
-        document.getElementById('docsListContainer').innerHTML = '<div style="text-align: center; padding: 20px; color: var(--text-secondary);">Loading...</div>';
-
-        try {
-            const resp = await fetch('/api/get_tooling_docs.php?tooling_id=' + toolingId);
-            const result = await resp.json();
-            const esc = (typeof escapeHtml === 'function') ? escapeHtml : (s) => String(s ?? '');
-            if (result.status === 'success') {
-                if (!result.data || result.data.length === 0) {
-                    document.getElementById('docsListContainer').innerHTML = '<div style="text-align: center; padding: 20px; color: var(--text-secondary);">No documents linked to this tooling.</div>';
-                    return;
-                }
-                let html = '';
-                result.data.forEach(d => {
-                    let icon = '📄';
-                    if (d.doc_type === 'SOP') icon = '🛡️';
-                    if (d.doc_type === 'Manual') icon = '📘';
-                    if (d.doc_type === 'Diagram' || d.doc_type === 'Drawing') icon = '📐';
-                    if (d.doc_type === 'Calibration') icon = '📏';
-                    const safePath = String(d.file_path || '').replace(/[^a-zA-Z0-9_\-.\/]/g, '');
-                    html += `
-                        <a href="/_doc/${esc(safePath)}" target="_blank" rel="noopener" style="display: flex; align-items: center; padding: 15px; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); border-radius: 8px; text-decoration: none; color: white; transition: background 0.2s;">
-                            <div style="font-size: 2em; margin-right: 15px;">${icon}</div>
-                            <div style="flex-grow: 1;">
-                                <div style="font-weight: bold; margin-bottom: 5px;">${esc(d.doc_title)}</div>
-                                <div style="font-size: 0.85em; color: var(--text-secondary);">Type: ${esc(d.doc_type)} | Uploaded by: ${esc(d.uploaded_by)}</div>
-                            </div>
-                            <div style="color: var(--text-accent);">Open ↗</div>
-                        </a>
-                    `;
-                });
-                document.getElementById('docsListContainer').innerHTML = html;
-            } else {
-                document.getElementById('docsListContainer').innerHTML = `<div style="text-align: center; color: #ef4444;">${esc(result.message)}</div>`;
-            }
-        } catch (e) {
-            document.getElementById('docsListContainer').innerHTML = `<div style="text-align: center; color: #ef4444;">Error loading documents.</div>`;
-        }
+    /* DR-07 A16: the list, and for manage_toolings upload and delete (js/wcc-docs.js) */
+    function openToolingDocsModal(toolingId, toolingName) {
+        return wccDocsOpen({ entity: 'tooling', id: toolingId, name: toolingName, canEdit: <?= can('manage_toolings') ? 'true' : 'false' ?>,
+                             csrf: <?= json_encode(wcc_csrf_token(), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?> });
     }
 </script>
+<?= wcc_pager_script($pg, $totalItems) ?>
+<script src="<?= wcc_asset('/js/wcc-docs.js') ?>"></script>
 </body>
 </html>

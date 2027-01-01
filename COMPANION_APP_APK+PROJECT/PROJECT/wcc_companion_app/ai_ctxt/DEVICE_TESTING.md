@@ -17,7 +17,7 @@ things you'd change for a different setup.
 ```bash
 export JAVA_HOME="C:\Program Files\Android\Android Studio\jbr"     # gradle finds no Java otherwise
 export ADB="$LOCALAPPDATA/Android/Sdk/platform-tools/adb.exe"
-export DEV="adb-RZGL11F8L1E-filZx2._adb-tls-connect._tcp"          # this phone, over wireless adb
+export DEV="<your phone, from: adb devices>"          # this phone, over wireless adb
 export PKG="com.wcc.companion"
 export MAIN="$PKG/com.example.wcc_companion_app.MainActivity"
 export MSYS_NO_PATHCONV=1        # STOP Git-Bash rewriting /sdcard/... into a Windows path

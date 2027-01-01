@@ -1,32 +1,32 @@
 package com.example.wcc_companion_app.ui.inventory
 
-import android.content.res.Configuration
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Inventory2
-import androidx.compose.material3.*
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.remember
+import com.example.wcc_companion_app.R
 import com.example.wcc_companion_app.data.remote.models.InventoryPartDto
+import com.example.wcc_companion_app.ui.components.HeroModel
 import com.example.wcc_companion_app.ui.components.OrbiterAction
-import com.example.wcc_companion_app.ui.components.OrbiterMenu
-import com.example.wcc_companion_app.ui.rails.InventoryRailStyle
+import com.example.wcc_companion_app.ui.components.PillSpec
+import com.example.wcc_companion_app.ui.components.RailItemScaffold
+import com.example.wcc_companion_app.ui.modules.ModuleText
 
+/** The stock state in one or two words for the pill; the full sentence goes under the figure. */
+internal fun StockState.short(): String = when (this) {
+    StockState.HEALTHY -> ModuleText.s(R.string.ui_card_stock_in_stock)
+    StockState.APPROACHING -> ModuleText.s(R.string.ui_card_stock_low)
+    StockState.REORDER -> ModuleText.s(R.string.ui_card_stock_reorder)
+    StockState.NO_VENDOR -> ModuleText.s(R.string.ui_card_stock_no_supplier)
+    StockState.OUT -> ModuleText.s(R.string.ui_card_stock_out_of_stock)
+    StockState.OBSOLETE -> ModuleText.s(R.string.ui_card_stock_obsolete)
+}
+
+/**
+ * A part on the rail (CA-27 "Hero, refined"): the stock state, the part code and name, the stock figure
+ * big against its minimum, then the unit, bin and OEM part. Action: Details.
+ */
 @Composable
 fun InventoryMmmItem(
     part: InventoryPartDto,
@@ -34,223 +34,31 @@ fun InventoryMmmItem(
     onOpen: (InventoryPartDto) -> Unit
 ) {
     val status = classifyStock(part)
-    val isLandscape =
-        LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val actions = listOf(OrbiterAction(Icons.Rounded.Info, ModuleText.s(R.string.ui_card_act_details), { onOpen(part) }, status.color))
 
-    val actions = listOf(
-        OrbiterAction(
-            icon = Icons.Default.Info,
-            label = "Info",
-            onClick = { onOpen(part) },
-            color = status.color
+    val model = remember(part, status) {
+        val min = part.minimum_threshold
+        HeroModel(
+            icon = Icons.Rounded.Inventory2,
+            hue = status.color,
+            id = part.internal_code.ifBlank { null },
+            title = part.part_name,
+            big = part.stock_level.toString() to
+                (if (min != null) ModuleText.s(R.string.ui_card_of_minimum, min) else ModuleText.s(R.string.ui_card_on_hand)),
+            pills = listOfNotNull(
+                PillSpec(status.short(), status.color),
+                part.part_condition?.takeIf { it.isNotBlank() }?.let { PillSpec(it, status.color, plain = true) },
+            ),
+            facts = listOfNotNull(
+                ModuleText.s(R.string.ui_card_bin) to binLocation(part),
+                part.uom?.takeIf { it.isNotBlank() }?.let { ModuleText.s(R.string.ui_card_unit) to it },
+                part.oem_part_number?.takeIf { it.isNotBlank() }?.let { ModuleText.s(R.string.ui_card_oem_part) to it },
+                part.maximum_stock?.takeIf { it > 0 }?.let { ModuleText.s(R.string.ui_card_maximum) to it.toString() },
+                part.oem_name?.takeIf { it.isNotBlank() }?.let { ModuleText.s(R.string.ui_card_oem) to it },
+                ModuleText.s(R.string.ui_card_state) to status.label,
+            ),
         )
-    )
-
-    if (isLandscape) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth(0.95f)
-                .windowInsetsPadding(WindowInsets.navigationBars)
-                .wrapContentHeight(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center
-        ) {
-            Box(modifier = Modifier.weight(1f).padding(vertical = 8.dp)) {
-                PartCard(part, status, Modifier.fillMaxWidth(), compact = true)
-            }
-            Spacer(modifier = Modifier.width(20.dp))
-            OrbiterMenu(visible = isFocused, actions = actions)
-        }
-    } else {
-        Column(
-            modifier = Modifier
-                .width(320.dp)
-                .fillMaxHeight()
-                .padding(bottom = 8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            PartCard(
-                part,
-                status,
-                Modifier
-                    .weight(1f, fill = true)
-                    .fillMaxWidth(),
-                compact = false
-            )
-            Spacer(modifier = Modifier.height(12.dp))
-            OrbiterMenu(visible = isFocused, actions = actions)
-        }
     }
-}
 
-@Composable
-private fun PartCard(
-    part: InventoryPartDto,
-    status: StockState,
-    modifier: Modifier = Modifier,
-    compact: Boolean = false
-) {
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(if (compact) 24.dp else 32.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.4f),
-        border = BorderStroke(1.5.dp, status.color.copy(alpha = 0.4f))
-    ) {
-        if (compact) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(52.dp)
-                        .clip(CircleShape)
-                        .background(
-                            Brush.radialGradient(
-                                listOf(status.color.copy(alpha = 0.3f), status.color.copy(alpha = 0.04f))
-                            )
-                        )
-                        .border(BorderStroke(1.dp, status.color.copy(alpha = 0.35f)), CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Default.Inventory2, null, Modifier.size(26.dp), tint = status.color)
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        part.part_name,
-                        fontWeight = FontWeight.Black,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        part.internal_code.ifBlank { "No code" },
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
-                    )
-                    Text(
-                        "Stock ${part.stock_level}" +
-                            (part.minimum_threshold?.let { " · Min $it" } ?: "") +
-                            " · Bin ${binLocation(part)}",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Surface(
-                    color = status.color.copy(alpha = 0.15f),
-                    shape = RoundedCornerShape(InventoryRailStyle.chipRadius),
-                    border = BorderStroke(1.5.dp, status.color.copy(alpha = 0.4f))
-                ) {
-                    Text(
-                        when (status) {
-                            StockState.HEALTHY -> "OK"
-                            StockState.APPROACHING -> "LOW"
-                            StockState.REORDER, StockState.NO_VENDOR -> "REORDER"
-                            StockState.OUT -> "OUT"
-                            StockState.OBSOLETE -> "OBS"
-                        },
-                        modifier = Modifier.padding(
-                            horizontal = InventoryRailStyle.chipPadH,
-                            vertical = InventoryRailStyle.chipPadV
-                        ),
-                        fontSize = InventoryRailStyle.chipFont,
-                        fontWeight = FontWeight.Black,
-                        color = status.color,
-                        maxLines = 1
-                    )
-                }
-            }
-        } else {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(InventoryRailStyle.cardPad),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(InventoryRailStyle.heroIcon)
-                        .clip(CircleShape)
-                        .background(
-                            Brush.radialGradient(
-                                listOf(status.color.copy(alpha = 0.3f), status.color.copy(alpha = 0.04f))
-                            )
-                        )
-                        .border(BorderStroke(1.dp, status.color.copy(alpha = 0.35f)), CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        Icons.Default.Inventory2,
-                        contentDescription = null,
-                        modifier = Modifier.size(InventoryRailStyle.heroGlyph),
-                        tint = status.color
-                    )
-                }
-
-                Text(
-                    part.part_name,
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Black,
-                    textAlign = TextAlign.Center,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis
-                )
-
-                Text(
-                    part.internal_code.ifBlank { "No code" },
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    color = status.color.copy(alpha = 0.15f),
-                    shape = RoundedCornerShape(InventoryRailStyle.chipRadius),
-                    border = BorderStroke(2.dp, status.color.copy(alpha = 0.45f))
-                ) {
-                    Text(
-                        status.label.uppercase(),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(
-                                horizontal = InventoryRailStyle.chipPadH,
-                                vertical = InventoryRailStyle.chipPadV
-                            ),
-                        fontSize = InventoryRailStyle.chipFont,
-                        fontWeight = FontWeight.Black,
-                        color = status.color,
-                        textAlign = TextAlign.Center,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                Text(
-                    "Stock: ${part.stock_level}" +
-                        (part.minimum_threshold?.let { "  ·  Min: $it" } ?: "") +
-                        (part.uom?.let { " $it" } ?: ""),
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-
-                Text(
-                    "Bin: ${binLocation(part)}",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-    }
+    RailItemScaffold(model, actions, isFocused)
 }

@@ -1,0 +1,4 @@
+# The package is published byte for byte: MANIFEST.sha256 and scripts/changed_files.php compare exact files.
+* -text
+# The phone app keeps the usual handling.
+"COMPANION_APP_APK+PROJECT/**" !text

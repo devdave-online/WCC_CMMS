@@ -1,11 +1,18 @@
 <?php
+
+
+require_once __DIR__ . '/../inc/i18n.php';   /* __() / __e() below - loaded here, not assumed */
+require_once __DIR__ . '/../inc/csp.php';   /* WCC_CN - the nonce this file's markup carries */
 include __DIR__ . '/../auth.php';
 require_once __DIR__ . '/../rbac.php';
-require_perm('manage_equipment');
+if (!can('manage_equipment') && !can('manage_toolings')) {
+    require_perm('manage_equipment');
+}
 
 require_once __DIR__ . '/../inc/db.php';
 require_once __DIR__ . '/../inc/csrf.php';
 require_once __DIR__ . '/label_lib.php';
+require_once __DIR__ . '/../inc/zpl_image.php';
 $pdo = get_wcc_db_connection();
 
 $fetch_rows = function (array $ids) use ($pdo): array {
@@ -27,7 +34,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && str_contains($_SERVER['CONTENT_TYPE
     header('Content-Type: application/json');
     $body = json_decode(file_get_contents('php://input'), true);
     $action = $body['action'] ?? '';
-    if (!in_array($action, ['print_labels', 'test_print', 'save_label_settings'], true)) {
+    if (!in_array($action, ['print_labels', 'test_print', 'save_label_settings', 'convert_logo'], true)) {
         echo json_encode(['status' => 'error', 'message' => __('equip.unknown_action')]);
         exit;
     }
@@ -41,6 +48,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && str_contains($_SERVER['CONTENT_TYPE
             $clean = wcc_label_validate_settings((array)($body['settings'] ?? []));
             if (!$clean) {
                 echo json_encode(['status' => 'error', 'message' => __('equip.no_valid_settings')]);
+                exit;
+            }
+            /* each key with its own vault's permission (2026-10-29): the tooling vault sends only tooling_label_*, but
+               this endpoint saved every label key - the machine labels' printer, method and page - for a holder of
+               Manage Tooling Vault alone */
+            $refused = array_filter(array_keys($clean), static fn(string $k): bool =>
+                str_starts_with($k, 'tooling_label_') ? !can('manage_toolings') : !can('manage_equipment'));
+            if ($refused !== []) {
+                http_response_code(403);
+                echo json_encode(['status' => 'error', 'message' => __('common.access_denied')]);
                 exit;
             }
             wcc_label_settings($pdo); // self-heal first so every key exists
@@ -76,24 +93,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && str_contains($_SERVER['CONTENT_TYPE
                 exit;
             }
         }
-        $ip = trim($cfg['equip_label_printer_ip']);
+        $ip = trim((string)$cfg['equip_label_printer_ip']);
         $port = (int)$cfg['equip_label_printer_port'] ?: 9100;
-        if ($ip === '') {
-            echo json_encode(['status' => 'error', 'message' => __('equip.no_printer_ip')]);
-            exit;
-        }
         $zpl = '';
         foreach ($rows as $r) {
             $zpl .= wcc_label_zpl($r, $cfg);
         }
-        $sock = @fsockopen($ip, $port, $errno, $errstr, 3);
-        if (!$sock) {
-            echo json_encode(['status' => 'error', 'message' => __('equip.printer_unreachable', ['ip' => $ip, 'port' => (string)$port, 'err' => $errstr])]);
+        $sent = wcc_label_send_zpl($zpl, $ip, $port);
+        if (!$sent['ok']) {
+            echo json_encode(['status' => 'error', 'message' => $sent['message']]);
             exit;
         }
-        fwrite($sock, $zpl);
-        fclose($sock);
-        echo json_encode(['status' => 'success', 'message' => __('equip.sent_labels', ['n' => (string)count($rows), 'ip' => $ip]), 'printed' => count($rows)]);
+        echo json_encode(['status' => 'success', 'message' => $sent['message'] . ' (' . count($rows) . ')', 'printed' => count($rows), 'via' => $sent['via'] ?? '']);
     } catch (InvalidArgumentException $e) {
         echo json_encode(['status' => 'error', 'message' => $e->getMessage()]);
     } catch (Exception $e) {
@@ -128,12 +139,13 @@ $pages = $single ? array_chunk($rows, 1) : array_chunk($rows, $grid['per_page'])
 $code_mm = min($lh - 4, $lw * 0.40);
 ?>
 <!DOCTYPE html>
-<html lang="en">
+<html lang="<?= htmlspecialchars(wcc_locale(), ENT_QUOTES, 'UTF-8') ?>" dir="<?= wcc_locale_dir() ?>">
 <head>
+<?= wcc_csp_script_tag() ?>
 <meta charset="UTF-8">
 <title><?= htmlspecialchars(__('equip.labels_print'), ENT_QUOTES, 'UTF-8') ?></title>
 <script src="/js/bwip-js-min.js"></script>
-<style>
+<style nonce="<?= WCC_CN ?>">
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body { background: #555; font-family: 'Segoe UI', Arial, sans-serif; }
     .toolbar {
@@ -186,7 +198,7 @@ $code_mm = min($lh - 4, $lw * 0.40);
 </head>
 <body>
     <div class="toolbar">
-        <button onclick="window.print()">🖨️ <?= count($rows) === 1 ? __e('equip.print_n_labels', ['n' => (string)count($rows)]) : __e('equip.print_n_labels_plural', ['n' => (string)count($rows)]) ?></button>
+        <button data-cn="<?= WCC_CN ?>" data-on-click="window.print()">🖨️ <?= count($rows) === 1 ? __e('equip.print_n_labels', ['n' => (string)count($rows)]) : __e('equip.print_n_labels_plural', ['n' => (string)count($rows)]) ?></button>
         <span class="hint">
             <?= __e('equip.print_hint') ?>
             <?= $single
@@ -197,13 +209,14 @@ $code_mm = min($lh - 4, $lw * 0.40);
     </div>
 
     <?php foreach ($pages as $page_rows): ?>
-    <div class="page">
+    <?php /* the sheet of stickers is the same in every language: mirrored, the labels would miss the stickers */ ?>
+    <div class="page" dir="ltr">
         <?php foreach ($page_rows as $r): ?>
         <div class="label">
             <div class="code"><canvas class="labelCode" data-payload="<?= htmlspecialchars(wcc_label_payload($r), ENT_QUOTES, 'UTF-8') ?>"></canvas></div>
             <div class="txt">
                 <?php foreach (wcc_label_text_lines($r, $cfg) as $line): ?>
-                <div class="<?= $line[0] === 'b' ? 'b' : 'n' ?>"><?= htmlspecialchars($line[1]) ?></div>
+                <div class="<?= $line[0] === 'b' ? 'b' : 'n' ?>"><?= htmlspecialchars((string)$line[1]) ?></div>
                 <?php endforeach; ?>
             </div>
         </div>
@@ -211,7 +224,7 @@ $code_mm = min($lh - 4, $lw * 0.40);
     </div>
     <?php endforeach; ?>
 
-    <script>
+    <script nonce="<?= WCC_CN ?>">
         // Render every code locally (vendored bwip-js — intranet-safe, no network).
         document.querySelectorAll('canvas.labelCode').forEach(cv => {
             try {
@@ -222,7 +235,7 @@ $code_mm = min($lh - 4, $lw * 0.40);
                     includetext: false
                 });
             } catch (e) {
-                cv.closest('.label').insertAdjacentHTML('beforeend', '<span style="color:red;font-size:6pt;"><?= htmlspecialchars(__('equip.code_error'), ENT_QUOTES, 'UTF-8') ?></span>');
+                cv.closest('.label').insertAdjacentHTML('beforeend', '<span data-cn="<?= WCC_CN ?>" data-css="color:red;font-size:6pt;"><?= htmlspecialchars(__('equip.code_error'), ENT_QUOTES, 'UTF-8') ?></span>');
             }
         });
     </script>

@@ -1,5 +1,6 @@
 package com.example.wcc_companion_app.ui.components
 
+import com.example.wcc_companion_app.ui.perf.WccWindowDialog
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
@@ -27,15 +28,19 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.ChatBubble
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -57,30 +62,33 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.wcc_companion_app.BuildConfig
+import com.example.wcc_companion_app.R
+import com.example.wcc_companion_app.ui.modules.ModuleText
+import com.example.wcc_companion_app.ui.theme.LocalWccGlass
+import com.example.wcc_companion_app.ui.theme.LocalWccType
+import com.example.wcc_companion_app.ui.theme.WccStatus
+import com.example.wcc_companion_app.ui.theme.glassSurface
+import com.example.wcc_companion_app.ui.theme.toneText
+import com.example.wcc_companion_app.ui.theme.glassControl
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
-/** Hold duration before the About modal opens. */
-private const val HOLD_MS = 3_000
+/** Hold duration before the About modal opens — the app-wide hold length. */
+private const val HOLD_MS = HOLD_TO_TRIGGER_MS
 
-/**
- * Contact destinations for About chips.
- * Leave blank for anonymous / public builds (chips stay hidden).
- * Fill locally only when you want in-app contact actions.
- */
-private const val CONTACT_EMAIL = ""
-private const val CONTACT_LINKEDIN_URL = ""
+/** Contact destinations for About chips (bug report + chat). */
+private const val CONTACT_EMAIL = "davide.daviid@gmail.com"
+private const val CONTACT_LINKEDIN_URL = "https://www.linkedin.com/in/david-csiki/"
 
-/** Chip labels — emojis live on the chip, not only in a system toast. */
-private const val CHIP_EMAIL = "Found a bug? 🐛🍃"
-private const val CHIP_LINKEDIN = "Wanna chat? 💬"
+private const val CONTACT_LINKEDIN_HANDLE = "david-csiki"
 
 /**
  * Upper-right Profile control: shows version //~ about with a large hitbox.
@@ -96,22 +104,16 @@ fun ProfileAboutHoldControl(
     val primary = MaterialTheme.colorScheme.primary
     val onSurface = MaterialTheme.colorScheme.onSurface
 
+    val aboutA11y = ModuleText.s(R.string.ui_about_a11y)
     val progress = remember { Animatable(1f) } // 1 = full ring, 0 = empty
     var isHolding by remember { mutableStateOf(false) }
     var holdJob by remember { mutableStateOf<Job?>(null) }
-
-    val secondsLeft = if (isHolding) {
-        max(1, ceil(progress.value * 3.0).toInt())
-    } else {
-        0
-    }
 
     // Generous hitbox (~72dp tall, padded) so plant thumbs don't miss.
     Box(
         modifier = modifier
             .semantics {
-                contentDescription =
-                    "About WCC Companion. Hold for three seconds to open."
+                contentDescription = aboutA11y
             }
             .sizeIn(minWidth = 96.dp, minHeight = 72.dp)
             .clip(RoundedCornerShape(18.dp))
@@ -153,53 +155,19 @@ fun ProfileAboutHoldControl(
         contentAlignment = Alignment.CenterEnd
     ) {
         if (isHolding) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier.size(56.dp)
-            ) {
-                Canvas(modifier = Modifier.size(56.dp)) {
-                    val stroke = 3.5.dp.toPx()
-                    val diam = size.minDimension - stroke
-                    val topLeft = Offset(
-                        (size.width - diam) / 2f,
-                        (size.height - diam) / 2f
-                    )
-                    val arcSize = Size(diam, diam)
-                    drawArc(
-                        color = primary.copy(alpha = 0.18f),
-                        startAngle = -90f,
-                        sweepAngle = 360f,
-                        useCenter = false,
-                        topLeft = topLeft,
-                        size = arcSize,
-                        style = Stroke(width = stroke, cap = StrokeCap.Round)
-                    )
-                    drawArc(
-                        color = primary,
-                        startAngle = -90f,
-                        sweepAngle = 360f * progress.value,
-                        useCenter = false,
-                        topLeft = topLeft,
-                        size = arcSize,
-                        style = Stroke(width = stroke, cap = StrokeCap.Round)
-                    )
-                }
-                Text(
-                    text = "$secondsLeft",
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Black,
-                    color = primary
-                )
-            }
+            HoldCountdownRing(progress = { progress.value }, color = primary, totalMs = HOLD_MS)
         } else {
+            // CA-27: a small glass pill, as the app's other quiet controls
+            val glass = com.example.wcc_companion_app.ui.theme.LocalWccGlass.current
             Text(
-                text = "${BuildConfig.DISPLAY_VERSION} //~ about",
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 0.3.sp,
-                color = onSurface.copy(alpha = 0.45f),
+                text = ModuleText.s(R.string.ui_about_pill, BuildConfig.DISPLAY_VERSION),
+                style = com.example.wcc_companion_app.ui.theme.LocalWccType.current.chip,
+                color = glass.text2,
                 textAlign = TextAlign.End,
-                maxLines = 1
+                maxLines = 1,
+                modifier = Modifier
+                    .glassControl(glass, RoundedCornerShape(50), hairline = true)
+                    .padding(horizontal = 12.dp, vertical = 7.dp)
             )
         }
     }
@@ -207,333 +175,135 @@ fun ProfileAboutHoldControl(
 
 /**
  * Friendly About / say-hi modal — open via hold on Profile //~ about.
+ * Lint 2026-10-23: the app's glass card (as the beta disclaimer), every text from en.json.
  */
 @Composable
 fun AboutSoftwareDialog(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
-    val scroll = rememberScrollState()
+    val glass = LocalWccGlass.current
+    val type = LocalWccType.current
+    val primary = MaterialTheme.colorScheme.primary
     val config = LocalConfiguration.current
     val isLandscape = config.screenWidthDp > config.screenHeightDp
     // Landscape was clipping the top of the dialog — cap height + scroll from the top.
     val maxDialogHeight = (config.screenHeightDp * 0.92f).dp
-    val hPad = if (isLandscape) 16.dp else 20.dp
-    val vPad = if (isLandscape) 12.dp else 18.dp
-    val chipGap = if (isLandscape) 8.dp else 10.dp
-    val compactChips = isLandscape
 
-    Dialog(
+    WccWindowDialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = true
-        )
+        properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        Surface(
+        Column(
             modifier = Modifier
-                .fillMaxWidth(if (isLandscape) 0.72f else 0.92f)
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .widthIn(max = 520.dp)
+                .fillMaxWidth()
                 .heightIn(max = maxDialogHeight)
-                .padding(horizontal = 8.dp),
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 8.dp,
-            shadowElevation = 12.dp
+                .glassSurface(glass, RoundedCornerShape(28.dp), fill = glass.surfaceSolid)
+                .verticalScroll(rememberScrollState())
+                .padding(start = 22.dp, end = 12.dp, top = 14.dp, bottom = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Column(
-                modifier = Modifier
-                    .heightIn(max = maxDialogHeight)
-                    .verticalScroll(scroll)
-                    .padding(horizontal = hPad, vertical = vPad)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(if (isLandscape) 34.dp else 40.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            Icons.Default.Favorite,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(if (isLandscape) 18.dp else 20.dp)
-                        )
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            "Hey — you're on WCC Companion",
-                            fontWeight = FontWeight.Black,
-                            fontSize = if (isLandscape) 15.sp else 17.sp,
-                            lineHeight = if (isLandscape) 19.sp else 22.sp
-                        )
-                        Text(
-                            "Open Beta ${BuildConfig.DISPLAY_VERSION}",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                    IconButton(onClick = onDismiss) {
-                        Icon(
-                            Icons.Default.Close,
-                            contentDescription = "Close",
-                            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
-                        )
-                    }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                WccIconTile(Icons.Rounded.Favorite, primary, size = 48.dp, glyph = 26.dp, modifier = Modifier.padding(top = 8.dp))
+                Spacer(Modifier.weight(1f))
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Rounded.Close, contentDescription = ModuleText.s(R.string.ui_profile_cd_close), tint = glass.text2)
                 }
-
-                Spacer(Modifier.height(if (isLandscape) 8.dp else 12.dp))
-
-                Text(
-                    "Built for the plant floor — tickets, work orders, and offline outbox when the server blinks.",
-                    fontSize = if (isLandscape) 12.sp else 13.sp,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f),
-                    lineHeight = 17.sp
+            }
+            Column(Modifier.padding(end = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                WccEyebrow(ModuleText.s(R.string.ui_about_edition, BuildConfig.DISPLAY_VERSION), color = toneText(primary, glass.isDark))
+                Text(ModuleText.s(R.string.ui_about_title), style = type.panelTitle, color = glass.text)
+                Text(ModuleText.s(R.string.ui_about_intro), style = type.small, color = glass.text2)
+                WccFactGrid(
+                    facts = listOf(
+                        ModuleText.s(R.string.ui_about_meta_version) to BuildConfig.VERSION_NAME,
+                        ModuleText.s(R.string.ui_about_meta_build) to BuildConfig.VERSION_CODE.toString(),
+                        ModuleText.s(R.string.ui_about_meta_channel) to BuildConfig.CHANNEL,
+                        ModuleText.s(R.string.ui_about_meta_edition) to BuildConfig.DISPLAY_VERSION,
+                    ),
+                    columns = if (isLandscape) 4 else 2,
+                    modifier = Modifier.padding(top = 4.dp)
                 )
-
-                Spacer(Modifier.height(if (isLandscape) 10.dp else 14.dp))
-
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    if (isLandscape) {
-                        // Two-column meta so landscape stays short
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.spacedBy(16.dp)
-                        ) {
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                AboutMetaRow("Version", BuildConfig.VERSION_NAME)
-                                AboutMetaRow("Build", BuildConfig.VERSION_CODE.toString())
-                            }
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                AboutMetaRow("Channel", BuildConfig.CHANNEL)
-                                AboutMetaRow("Edition", BuildConfig.DISPLAY_VERSION)
-                            }
-                        }
-                    } else {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            AboutMetaRow("Version", BuildConfig.VERSION_NAME)
-                            AboutMetaRow("Build", BuildConfig.VERSION_CODE.toString())
-                            AboutMetaRow("Channel", BuildConfig.CHANNEL)
-                            AboutMetaRow("Edition", BuildConfig.DISPLAY_VERSION)
-                        }
-                    }
-                }
 
                 val emailOk = CONTACT_EMAIL.isNotBlank()
                 val linkedInOk = CONTACT_LINKEDIN_URL.isNotBlank()
                 if (emailOk || linkedInOk) {
-                    Spacer(Modifier.height(if (isLandscape) 12.dp else 18.dp))
-
-                    Text(
-                        "SAY HI ANYTIME",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Black,
-                        letterSpacing = 0.8.sp,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "Tap a chip — no form, no ticket queue.",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
-                        lineHeight = 16.sp
-                    )
-                    Spacer(Modifier.height(if (isLandscape) 8.dp else 12.dp))
-
-                    if (isLandscape) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(chipGap)
-                        ) {
-                            if (emailOk) {
-                                FriendlyToastChip(
-                                    modifier = Modifier.weight(1f),
-                                    emoji = "🐛🍃",
-                                    title = "Found a bug?",
-                                    subtitle = CONTACT_EMAIL,
-                                    compact = true,
-                                    onClick = {
-                                        Toast.makeText(context, CHIP_EMAIL, Toast.LENGTH_SHORT)
-                                            .show()
-                                        val intent = Intent(Intent.ACTION_SENDTO).apply {
-                                            data = Uri.parse("mailto:$CONTACT_EMAIL")
-                                            putExtra(
-                                                Intent.EXTRA_SUBJECT,
-                                                "WCC Companion ${BuildConfig.DISPLAY_VERSION}"
-                                            )
-                                        }
-                                        runCatching { context.startActivity(intent) }
-                                    }
-                                )
+                    WccEyebrow(ModuleText.s(R.string.ui_about_say_hi), modifier = Modifier.padding(top = 8.dp))
+                    Text(ModuleText.s(R.string.ui_about_say_hi_body), style = type.small, color = glass.text2)
+                    if (emailOk) {
+                        val title = ModuleText.s(R.string.ui_about_bug_title)
+                        AboutContactRow(
+                            icon = Icons.Rounded.BugReport,
+                            hue = WccStatus.Orange,
+                            title = title,
+                            subtitle = ModuleText.s(R.string.ui_about_bug_sub, CONTACT_EMAIL),
+                            onClick = {
+                                Toast.makeText(context, title, Toast.LENGTH_SHORT).show()
+                                val intent = Intent(Intent.ACTION_SENDTO).apply {
+                                    data = Uri.parse("mailto:$CONTACT_EMAIL")
+                                    putExtra(Intent.EXTRA_SUBJECT, "WCC Companion ${BuildConfig.DISPLAY_VERSION}")
+                                }
+                                runCatching { context.startActivity(intent) }
                             }
-                            if (linkedInOk) {
-                                FriendlyToastChip(
-                                    modifier = Modifier.weight(1f),
-                                    emoji = "💬",
-                                    title = "Wanna chat?",
-                                    subtitle = "LinkedIn",
-                                    compact = true,
-                                    onClick = {
-                                        Toast.makeText(context, CHIP_LINKEDIN, Toast.LENGTH_SHORT)
-                                            .show()
-                                        val intent = Intent(
-                                            Intent.ACTION_VIEW,
-                                            Uri.parse(CONTACT_LINKEDIN_URL)
-                                        )
-                                        runCatching { context.startActivity(intent) }
-                                    }
-                                )
+                        )
+                    }
+                    if (linkedInOk) {
+                        val title = ModuleText.s(R.string.ui_about_chat_title)
+                        AboutContactRow(
+                            icon = Icons.Rounded.ChatBubble,
+                            hue = WccStatus.Blue,
+                            title = title,
+                            subtitle = ModuleText.s(R.string.ui_about_chat_sub, CONTACT_LINKEDIN_HANDLE),
+                            onClick = {
+                                Toast.makeText(context, title, Toast.LENGTH_SHORT).show()
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(CONTACT_LINKEDIN_URL))
+                                runCatching { context.startActivity(intent) }
                             }
-                        }
-                    } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(chipGap)) {
-                            if (emailOk) {
-                                FriendlyToastChip(
-                                    emoji = "🐛🍃",
-                                    title = "Found a bug?",
-                                    subtitle = "Email me",
-                                    compact = compactChips,
-                                    onClick = {
-                                        Toast.makeText(context, CHIP_EMAIL, Toast.LENGTH_SHORT)
-                                            .show()
-                                        val intent = Intent(Intent.ACTION_SENDTO).apply {
-                                            data = Uri.parse("mailto:$CONTACT_EMAIL")
-                                            putExtra(
-                                                Intent.EXTRA_SUBJECT,
-                                                "WCC Companion ${BuildConfig.DISPLAY_VERSION}"
-                                            )
-                                        }
-                                        runCatching { context.startActivity(intent) }
-                                    }
-                                )
-                            }
-                            if (linkedInOk) {
-                                FriendlyToastChip(
-                                    emoji = "💬",
-                                    title = "Wanna chat?",
-                                    subtitle = "LinkedIn",
-                                    compact = compactChips,
-                                    onClick = {
-                                        Toast.makeText(context, CHIP_LINKEDIN, Toast.LENGTH_SHORT)
-                                            .show()
-                                        val intent = Intent(
-                                            Intent.ACTION_VIEW,
-                                            Uri.parse(CONTACT_LINKEDIN_URL)
-                                        )
-                                        runCatching { context.startActivity(intent) }
-                                    }
-                                )
-                            }
-                        }
+                        )
                     }
                 }
-
-                Spacer(Modifier.height(4.dp))
-                TextButton(
+                WccPrimaryButton(
+                    label = ModuleText.s(R.string.ui_about_got_it),
                     onClick = onDismiss,
-                    modifier = Modifier.align(Alignment.End)
-                ) {
-                    Text("Got it ✨", fontWeight = FontWeight.Bold)
-                }
-                // Keep close CTA fully on-screen in short landscape heights
-                Spacer(Modifier.height(if (isLandscape) 6.dp else 2.dp))
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                    height = 52.dp
+                )
             }
         }
     }
 }
 
+/** A contact row: tinted icon tile, title, subtitle, as Profile's setting rows; the whole row is the target. */
 @Composable
-private fun AboutMetaRow(label: String, value: String) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Text(
-            label,
-            fontSize = 12.sp,
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
-        )
-        Text(
-            value,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f)
-        )
-    }
-}
-
-/** Toast-style contact row: big emoji + friendly title (always visible on chip). */
-@Composable
-private fun FriendlyToastChip(
-    emoji: String,
+private fun AboutContactRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    hue: androidx.compose.ui.graphics.Color,
     title: String,
     subtitle: String,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    compact: Boolean = false,
 ) {
-    val primary = MaterialTheme.colorScheme.primary
-    val emojiSize = if (compact) 22.sp else 28.sp
-    val titleSize = if (compact) 13.sp else 15.sp
-    val subSize = if (compact) 11.sp else 12.sp
-    val minH = if (compact) 52.dp else 64.dp
-    val vPad = if (compact) 8.dp else 12.dp
-
-    Surface(
-        onClick = onClick,
-        modifier = modifier.heightIn(min = minH),
-        shape = RoundedCornerShape(18.dp),
-        color = primary.copy(alpha = 0.12f),
-        border = androidx.compose.foundation.BorderStroke(1.dp, primary.copy(alpha = 0.35f))
+    val glass = LocalWccGlass.current
+    val type = LocalWccType.current
+    val shape = RoundedCornerShape(18.dp)
+    val interaction = remember { MutableInteractionSource() }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 64.dp)
+            .pressScale(interaction)
+            .glassControl(glass, shape, hairline = true)
+            .clickable(interaction, indication = null, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = vPad),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = emoji,
-                fontSize = emojiSize,
-                modifier = Modifier.padding(end = if (compact) 8.dp else 12.dp)
-            )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    fontWeight = FontWeight.Black,
-                    fontSize = titleSize,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1
-                )
-                Text(
-                    text = subtitle,
-                    fontSize = subSize,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
-                    maxLines = if (compact) 1 else 2
-                )
-            }
+        WccIconTile(icon, hue, size = 40.dp, glyph = 22.dp)
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, style = type.cardTitleSmall, color = glass.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(subtitle, style = type.small, color = glass.text2, maxLines = 2)
         }
+        Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, tint = glass.text3, modifier = Modifier.size(18.dp))
     }
 }

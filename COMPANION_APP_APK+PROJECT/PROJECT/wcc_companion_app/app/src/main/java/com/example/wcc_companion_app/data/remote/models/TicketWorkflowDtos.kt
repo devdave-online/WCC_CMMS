@@ -10,8 +10,15 @@ data class TakeoverRequestDto(
     val action_taken: String,
     val parts_used: String,
     val escalated_to: String,
-    val action_type: String, // 'finish' or 'escalate'
-    val parts_consumed_data: List<PartConsumptionDto>
+    val action_type: String, // 'finish', 'escalate' or 'hold' (CA-38: save the work, then hold, one step)
+    val parts_consumed_data: List<PartConsumptionDto>,
+    // CA-30 / OP-71: only when the start is before the report minute (TakeoverTiming.check). Gson leaves nulls
+    // out, so a normal take-over sends exactly what it did before; a queued one carries both in payloadJson.
+    val backfill_mode: String? = null,        // "correct_report" | "backfill"
+    val backfill_reason: String? = null,      // 1-200 characters
+    // CA-38 / OP-64: only with action_type "hold" (then escalated_to is "None"); left out otherwise
+    val hold_reason: String? = null,          // one of TicketHoldRules.REASONS
+    val hold_explanation: String? = null,     // at most 1000 characters
 )
 
 data class PartConsumptionDto(
@@ -31,7 +38,12 @@ data class HoldRequestDto(
 )
 
 data class TeamMemberDto(
-    val full_name: String
+    val full_name: String,
+    // present only on GET /api/get_team.php?equip_id=N (People & Competence RACI for that machine)
+    val badge_number: String? = null,
+    val raci: String? = null,       // "R" | "A" - the endpoint never sends C or I
+    val raci_rank: Int? = null,     // lower = closer to the machine (its own R first)
+    val gate: String? = null,       // "block" | "warn" when qualification checks are on
 )
 
 data class LegacyTeamResponseDto(
@@ -72,7 +84,10 @@ data class InventoryPartDto(
     val auto_reorder: Int? = null,
     val cost_per_unit: String? = null,
     val standardized_desc: String? = null
-)
+) {
+    /** CA-55 / web OP-101 B: the take-over and work-order pickers leave an Obsolete part out; Phasing Out stays in. */
+    val isObsolete: Boolean get() = lifecycle_status?.trim().equals("Obsolete", ignoreCase = true)
+}
 
 /** JSON comment row from /api/companion/ticket_comments.php */
 data class TicketCommentDto(
@@ -80,12 +95,29 @@ data class TicketCommentDto(
     val ticket_id: String? = null,
     val user_name: String? = null,
     val comment_text: String? = null,
-    val created_at: String? = null
-)
+    val created_at: String? = null,
+    /** CA-41 / web X-09: when the person wrote it on the phone (null = written where it was stored, the PC) */
+    val made_at: String? = null,
+    /** CA-41: "closed" / "voided" / ... when it reached the ticket after that; null otherwise */
+    val after_state: String? = null,
+    /** CA-41: the author's name as the web shows it - user_name is the stamp (the badge, e.g. DEV-0201) */
+    val user_display_name: String? = null,
+) {
+    /** Who wrote it, as the web shows it: the display name, else the stamp as stored. */
+    val author: String? get() = user_display_name?.trim()?.ifEmpty { null } ?: user_name?.trim()?.ifEmpty { null }
+}
 
 data class CompanionListResponseDto<T>(
     val status: String,
     val data: List<T>? = null,
+    val message: String? = null,
+    val meta: CompanionListMetaDto? = null
+)
+
+/** `meta` of the companion list endpoints, e.g. toolings.php: table_exists is false while the table is missing. */
+data class CompanionListMetaDto(
+    val table_exists: Boolean? = null,
+    val returned: Int? = null,
     val message: String? = null
 )
 
@@ -126,7 +158,10 @@ data class ScanLookupDataDto(
     val open_tickets: List<TicketDto>? = null,
     val open_work_orders: List<WorkOrderDto>? = null,
     val open_ticket_count: Int? = null,
-    val open_wo_count: Int? = null
+    val open_wo_count: Int? = null,
+    /** CA-31 / X-03: kinds this person may not see, sent empty: "part", "tooling", "open_tickets",
+     *  "open_work_orders" (api/companion/scan_lookup.php:39-40, 204). Absent on an older server. */
+    val withheld: List<String>? = null
 )
 
 data class ScanLookupResponseDto(
@@ -143,7 +178,9 @@ data class ToolingDto(
     val asset_tag: String? = null,
     val category: String? = null,
     val status: String? = null,
-    val location: String? = null
+    val location: String? = null,
+    /** CA-73: the machine this tool belongs to (web toolings.linked_equip_id); null = none / an older server */
+    val linked_equip_id: Int? = null
 )
 
 /** Ladder tier from /api/companion/profile_achievements.php */
@@ -180,6 +217,7 @@ data class ProficiencyDto(
 
 data class ManualSkillDto(
     val name: String = "",
+    val code: String? = null,
     val expiry_date: String? = null,
     val state: String = "none",
     val label: String = "",
@@ -194,7 +232,8 @@ data class AchievementsSummaryDto(
     val expert_count: Int = 0,
     val cert_count: Int = 0,
     val certs_expiring: Int = 0,
-    val certs_expired: Int = 0
+    val certs_expired: Int = 0,
+    val cert_pending: Int = 0       // submitted, waiting for approval (not in manual_skills)
 )
 
 /** Career totals across full DB history (demo seed excluded from wrench/actions). */

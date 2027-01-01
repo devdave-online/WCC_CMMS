@@ -1,4 +1,8 @@
 <?php
+
+
+require_once __DIR__ . '/../inc/i18n.php';   /* __() / __e() below - loaded here, not assumed */
+require_once __DIR__ . '/../inc/csp.php';   /* WCC_CN - the nonce this file's markup carries */
 // Same gate as inventory list / nav: only RBAC holders of view_inventory may
 // audit stock movements (direct URL must not bypass the sidebar).
 include __DIR__ . '/../auth.php';
@@ -7,28 +11,41 @@ require_perm('view_inventory');
 
 require_once __DIR__ . '/../inc/db.php';
 $pdo = get_wcc_db_connection();
+require_once __DIR__ . '/../inc/pagination.php';
+
 
 try {
     // Fetch transaction history
-    $stmt = $pdo->query("
-        SELECT l.*, p.part_name, p.internal_code, u.username 
-        FROM inventory_ledger l 
-        LEFT JOIN inventory_parts p ON l.part_id = p.part_id 
-        LEFT JOIN users u ON l.actor_user_id = u.user_id 
-        ORDER BY l.created_at DESC 
-        LIMIT 500
-    ");
+    /* OB1.5.0 (P1): was a hard LIMIT 500, which silently hid everything older than
+       the 500th entry with no indication any rows were missing. Paged instead. */
+    $pg = wcc_page_params(50);
+    [$searchSql, $searchBind] = wcc_search_clause($pg['q'], [
+        'p.part_name',
+        'p.internal_code',
+        'u.username',
+        'l.reason',
+        'l.notes',
+        'l.reference_type',
+    ]);
+    $base = ' FROM inventory_ledger l
+               LEFT JOIN inventory_parts p ON l.part_id = p.part_id
+               LEFT JOIN users u ON l.actor_user_id = u.user_id
+               WHERE 1=1' . ($searchSql ? ' AND ' . $searchSql : '');
+    $c = $pdo->prepare('SELECT COUNT(*)' . $base);
+    $c->execute($searchBind);
+    $totalItems = (int)$c->fetchColumn();
+    $stmt = $pdo->prepare('SELECT l.*, p.part_name, p.internal_code, u.username' . $base . ' ORDER BY l.created_at DESC' . wcc_limit_clause($pg));
+    $stmt->execute($searchBind);
     $transactions = $stmt->fetchAll(PDO::FETCH_ASSOC);
 } catch (Exception $e) {
-    error_log('[WCC inventory_audit] ' . $e->getMessage());
-    die('Database error. Check server logs.');
+    wcc_user_error(__('error.load.page'), '[WCC inventory_audit] ' . $e->getMessage());
 }
 ?>
 <?php
-$page_title = __('inv.audit_title');
+$page_title = __('admin.tile.inventory_audit');
 require_once __DIR__ . '/../inc/head.php';
 ?>
-    <style>
+    <style nonce="<?= WCC_CN ?>">
         .filter-token { background: var(--panel-bg); border: 1px solid var(--text-accent); border-radius: 16px; padding: 4px 12px; font-size: 0.85em; color: var(--text-primary); display: flex; align-items: center; gap: 8px; box-shadow: 0 2px 5px rgba(0,0,0,0.1); backdrop-filter: blur(10px); animation: fadeIn 0.2s ease-out; }
         .filter-token span { font-weight: bold; color: var(--text-accent); }
         .filter-token-close { cursor: pointer; color: var(--danger); font-weight: bold; transition: transform 0.2s; }
@@ -55,175 +72,110 @@ require_once __DIR__ . '/../inc/head.php';
         @keyframes slideDown { from { opacity: 0; transform: translateY(-10px); } to { opacity: 1; transform: translateY(0); } }
         .row-arrow svg { transition: transform 0.3s; width: 18px; height: 18px; vertical-align: middle; margin-right: 8px; color: var(--text-secondary); }
         .parent-row.open .row-arrow svg { transform: rotate(90deg); color: var(--text-accent); }
+        .audit-load-failed { color: #ef4444; }
     </style>
-    <script>
+    <script nonce="<?= WCC_CN ?>">
         // --- Restore Search Logic ---
-        let activeFilters = [];
-        let filterIdCounter = 0;
-        let activeColumnIndex = -1;
-
-        function getColumnName(index) {
-            let th = document.querySelector("#auditTable thead tr").children[index];
-            return th ? (th.innerText || th.textContent).trim() : "Column";
-        }
-
-        function createFilterToken(colIndex, query) {
-            let colName = getColumnName(colIndex);
-            let id = 'filter-' + filterIdCounter++;
-            activeFilters.push({ id: id, colIndex: colIndex, query: query.toUpperCase() });
-            let area = document.getElementById('activeFiltersArea');
-            let token = document.createElement('div');
-            token.id = id;
-            token.className = 'filter-token';
-            token.innerHTML = '<span>' + colName + ':</span> ' + query + ' <div class="filter-token-close" onclick="removeFilterToken(\'' + id + '\')">✖</div>';
-            if (typeof wccAppendFilterToken === 'function') { wccAppendFilterToken(area, token); } else { area.appendChild(token); }
-        }
-
-        function removeFilterToken(id) {
-            activeFilters = activeFilters.filter(f => f.id !== id);
-            let token = document.getElementById(id);
-            if (token) token.remove();
-            filterTable();
-        }
-
+        
         function handleSearchInput(ev) {
-            if (ev.key === 'Enter' && activeColumnIndex > -1 && ev.target.value.trim() !== '') {
-                lockToken();
-            } else {
-                filterTable();
-            }
-        }
-
-        function lockToken() {
-            var input = document.getElementById("ledgerSearch");
-            var query = input.value.trim();
-            if (query !== '' && activeColumnIndex > -1) {
-                createFilterToken(activeColumnIndex, query);
-                input.value = '';
-                resetSearchPosition();
-            }
+            filterTable();
         }
 
         function filterTable() {
-            var input = document.getElementById("ledgerSearch");
-            var globalFilter = input.value.toUpperCase();
-            var table = document.getElementById("auditTable");
-            var tbody = table.querySelector("tbody");
-            var tr = tbody.getElementsByTagName("tr");
+            var globalInput = document.getElementById("ledgerSearch");
+            var globalFilter = globalInput ? globalInput.value.toUpperCase() : "";
+            var table = document.querySelector(".data-table"); // Find the table
+            if(!table) return;
+            var tr = table.getElementsByClassName("parent-row");
+            var colFilters = document.querySelectorAll(".col-filter");
 
             for (let i = 0; i < tr.length; i++) {
-                // skip the 'No inventory transactions found' row
-                if (tr[i].children.length === 1) continue; 
-                
                 let matchFound = true;
                 let tds = tr[i].getElementsByTagName("td");
 
-                for (let f of activeFilters) {
-                    let cell = tds[f.colIndex];
-                    if (cell) {
-                        let txt = cell.textContent || cell.innerText;
-                        if (txt.toUpperCase().indexOf(f.query) === -1) { matchFound = false; break; }
+                const cellMatch = (typeof wccTableCellMatches === 'function')
+                    ? wccTableCellMatches
+                    : function (cell, q) {
+                        const txt = (cell.textContent || cell.innerText || '').toUpperCase();
+                        return txt.indexOf(String(q || '').toUpperCase()) !== -1;
+                    };
+
+                // Column filters
+                for (let input of colFilters) {
+                    let colIdx = parseInt(input.getAttribute("data-col"));
+                    let q = input.value.toUpperCase();
+                    if (q !== "") {
+                        let cell = tds[colIdx];
+                        if (cell && !cellMatch(cell, q)) { matchFound = false; break; }
                     }
                 }
 
+                // Dropdown Candy Filters
+                if (typeof activeCandyFilters !== 'undefined') {
+                    if (matchFound && activeCandyFilters.Workshop && activeCandyFilters.Workshop.length > 0) {
+                        let rPlant = tr[i].getAttribute('data-plant') || '';
+                        if (!activeCandyFilters.Workshop.includes(rPlant)) matchFound = false;
+                    }
+                    if (matchFound && activeCandyFilters.Line && activeCandyFilters.Line.length > 0) {
+                        let rLine = tr[i].getAttribute('data-line') || '';
+                        if (!activeCandyFilters.Line.includes(rLine)) matchFound = false;
+                    }
+                    if (matchFound && activeCandyFilters.Category && activeCandyFilters.Category.length > 0) {
+                        let rCat = tr[i].getAttribute('data-cat') || '';
+                        if (!activeCandyFilters.Category.includes(rCat)) matchFound = false;
+                    }
+                }
+
+                // Global filter
                 if (matchFound && globalFilter !== "") {
-                    if (activeColumnIndex > -1) {
-                        let cell = tds[activeColumnIndex];
-                        if (cell) {
-                            let txt = cell.textContent || cell.innerText;
-                            if (txt.toUpperCase().indexOf(globalFilter) === -1) matchFound = false;
-                        }
-                    } else {
-                        let globalMatch = false;
-                        for (let j = 0; j < tds.length; j++) { 
-                            if (tds[j]) {
-                                let txt = tds[j].textContent || tds[j].innerText;
-                                if (txt.toUpperCase().indexOf(globalFilter) > -1) { globalMatch = true; break; }
-                            }
-                        }
-                        if (!globalMatch) matchFound = false;
+                    let globalMatch = false;
+                    for (let j = 0; j < tds.length; j++) {
+                        if (tds[j] && cellMatch(tds[j], globalFilter)) { globalMatch = true; break; }
                     }
+                    if (!globalMatch) matchFound = false;
                 }
 
-                tr[i].style.display = matchFound ? "" : "none";
+                if (matchFound) {
+                    tr[i].style.display = "";
+                } else {
+                    tr[i].style.display = "none";
+                    tr[i].classList.remove('is-expanded');
+                    let nextRow = tr[i].nextElementSibling;
+                    if (nextRow && nextRow.classList.contains('child-row')) {
+                        nextRow.style.display = "none";
+                    }
+                }
             }
         
             if (typeof wccRefreshSearchMatchCount === 'function') {
-                wccRefreshSearchMatchCount(tr, globalFilter !== '' || activeFilters.length > 0, { skipSingleCell: true });
-            }
-        }
-
-        function allowDrop(ev) { ev.preventDefault(); }
-        function dragSearch(ev) { ev.dataTransfer.setData("text", ev.target.id); }
-        function dropSearch(ev, thElement) {
-            ev.preventDefault();
-            var container = document.getElementById("searchContainerOrig");
-            var input = document.getElementById("ledgerSearch");
-            var lockBtn = document.getElementById("lockTokenBtn");
-            var colIndex = Array.from(thElement.parentNode.children).indexOf(thElement);
-            var query = input.value.trim();
-
-            if (query !== '') {
-                createFilterToken(colIndex, query);
-                input.value = '';
-                resetSearchPosition();
-            } else {
-                thElement.appendChild(container);
-                container.style.marginTop = '10px';
-                input.style.width = '100%';
-                input.placeholder = 'Type & click 📌 to Lock';
-                activeColumnIndex = colIndex;
-                lockBtn.style.display = 'block';
-                input.focus();
-                filterTable();
-            }
-        }
-
-        function resetSearchPosition() {
-            let wrapper = document.getElementById('searchWrapper');
-            let container = document.getElementById('searchContainerOrig');
-            let input = document.getElementById('ledgerSearch');
-            let lockBtn = document.getElementById('lockTokenBtn');
-            
-            wrapper.appendChild(container);
-            container.style.marginTop = '0';
-            input.style.width = '';
-            input.placeholder = (typeof t === 'function' ? t('search.placeholder_audit') : 'Search transactions... (Drag to column)');
-            lockBtn.style.display = 'none';
-            activeColumnIndex = -1;
-            filterTable();
-        }
-
-        async function toggleAuditAccordion(ledgerId, refType, refId, rowElement) {
-            if (refType !== 'work_orders' && refType !== 'purchase_orders') return;
-            
-            const detailsRow = document.getElementById('audit-details-' + ledgerId);
-            if (!detailsRow) return;
-            
-            const isOpen = detailsRow.classList.contains('open');
-            
-            // Close all
-            document.querySelectorAll('.child-row').forEach(row => row.classList.remove('open'));
-            document.querySelectorAll('.parent-row').forEach(row => row.classList.remove('open'));
-            
-            if (!isOpen) {
-                detailsRow.classList.add('open');
-                rowElement.classList.add('open');
-                
-                const contentDiv = detailsRow.querySelector('.child-content');
-                if (contentDiv.innerHTML.trim() === 'Loading details...') {
-                    try {
-                        const response = await fetch(`ajax_get_audit_details.php?type=${refType}&id=${refId}`);
-                        if (!response.ok) throw new Error('Network response was not ok');
-                        const html = await response.text();
-                        contentDiv.innerHTML = html;
-                    } catch (error) {
-                        contentDiv.innerHTML = '<span style="color:#ef4444;">Failed to load details.</span>';
-                    }
-                }
+                let anyColFilter = Array.from(colFilters).some(inp => inp.value !== "");
+                wccRefreshSearchMatchCount(tr, globalFilter !== '' || anyColFilter);
             }
         }
     
+
+        /* A referenced row loads its work-order / purchase-order details the first time it is
+           expanded (the accordion itself is the global one in wcc-ui.js). The row used to carry an
+           onclick built as a PHP string and then HTML-escaped - it reached the page as text and never
+           ran - and "not loaded yet" was a comparison with the English placeholder, which the
+           translated placeholder never equals. Loaded state is now a flag. */
+        const AUDIT_LOAD_FAILED = <?= __js('logi.inventory_audit.load_failed') ?>;
+        document.addEventListener('click', function (e) {
+            const row = e.target.closest('tr.parent-row[data-ledger]');
+            if (!row) return;
+            const detailsRow = document.getElementById('audit-details-' + row.dataset.ledger);
+            const contentDiv = detailsRow ? detailsRow.querySelector('.child-content') : null;
+            if (!contentDiv || contentDiv.dataset.loaded === '1') return;
+            contentDiv.dataset.loaded = '1';
+            fetch('ajax_get_audit_details.php?type=' + encodeURIComponent(row.dataset.refType) + '&id=' + encodeURIComponent(row.dataset.refId))
+                .then(function (r) { if (!r.ok) { throw new Error('HTTP ' + r.status); } return r.text(); })
+                .then(function (html) { contentDiv.innerHTML = html; /* this app's own server-escaped fragment */ })
+                .catch(function () {
+                    contentDiv.dataset.loaded = '0';
+                    contentDiv.textContent = AUDIT_LOAD_FAILED;
+                    contentDiv.classList.add('audit-load-failed');
+                });
+        });
         // search match count init — show total on load
         (function () {
             function wccInitSearchMatchCount() {
@@ -238,38 +190,48 @@ require_once __DIR__ . '/../inc/head.php';
     </script>
 <?php include __DIR__ . '/../nav.php'; ?>
 
-<div class="dashboard-container">
-    <div class="page-header" style="margin-bottom:10px;">
-        <h1><?= __e('inv.audit_title') ?></h1>
-        <div style="display:flex; gap:10px; align-items:center;">
+<main class="dashboard-container">
+    <div class="page-header" data-cn="<?= WCC_CN ?>" data-css="margin-bottom:10px;">
+        <h1><?= __e('admin.tile.inventory_audit') ?></h1>
+        <div data-cn="<?= WCC_CN ?>" data-css="display:flex; gap:10px; align-items:center;">
             <div id="searchWrapper">
-                <div id="searchContainerOrig" style="display:inline-block; position:relative; width:100%;" draggable="true" ondragstart="dragSearch(event)">
-                    <span style="position:absolute; left:12px; top:50%; transform:translateY(-50%); color:var(--text-secondary); pointer-events:none; font-size:1.1em;">🔍</span>
-                    <input type="text" id="ledgerSearch" onkeyup="handleSearchInput(event)" ondblclick="resetSearchPosition()" placeholder="<?= __e('search.placeholder_audit') ?>" style="padding:8px 35px 8px 35px; border-radius:20px; border: 1px solid var(--text-accent); background:var(--input-bg); color:var(--text-primary); transition: all 0.3s; box-sizing: border-box;">
-                    <span id="lockTokenBtn" onclick="lockToken()" style="display:none; position:absolute; right:10px; top:50%; transform:translateY(-50%); cursor:pointer; font-size:1.1em; transition: transform 0.2s;" title="Lock Token" onmouseover="this.style.transform='translateY(-50%) scale(1.2)'" onmouseout="this.style.transform='translateY(-50%) scale(1)'">🔒</span>
+                <div id="searchContainerOrig" data-cn="<?= WCC_CN ?>" data-css="display:inline-block; position:relative; width:100%;" >
+                    <span data-cn="<?= WCC_CN ?>" data-css="position:absolute; left:12px; top:50%; transform:translateY(-50%); color:var(--text-secondary); pointer-events:none; font-size:1.1em;">🔍</span>
+                    <input type="text" id="ledgerSearch" data-cn="<?= WCC_CN ?>" data-on-keyup="handleSearchInput(event)"  placeholder="<?= __e('search.placeholder_audit') ?>" data-css="padding:8px 35px 8px 35px; border-radius:20px; border: 1px solid var(--text-accent); background:var(--input-bg); color:var(--text-primary); transition: all 0.3s; box-sizing: border-box;">
+                    
                 </div>
             </div>
-            <?php if (can('manage_settings')): ?>
-            <a href="/_mgmt/admin_panel.php" class="nav-btn" style="white-space:nowrap;">← Return to Admin Panel</a>
+            <?php if (wcc_admin_panel_opens()): ?>
+            <a href="/_mgmt/admin_panel.php" class="nav-btn" data-cn="<?= WCC_CN ?>" data-css="white-space:nowrap;">← <?= __e('settings.return_admin') ?></a>
             <?php endif; ?>
         </div>
     </div>
     
-    <div id="activeFiltersArea" style="display:flex; gap:8px; margin-bottom:15px; flex-wrap:wrap; min-height:30px; align-items:center;">
+    <div id="activeFiltersArea" data-cn="<?= WCC_CN ?>" data-css="display:flex; gap:8px; margin-bottom:15px; flex-wrap:wrap; min-height:30px; align-items:center;">
             <span id="searchMatchCount" class="search-match-count" aria-live="polite"></span>
         </div>
     
-    <div class="table-container" style="overflow-x:auto;">
+    <div class="table-container" data-cn="<?= WCC_CN ?>" data-css="overflow-x:auto;">
+        <?= wcc_pager_html($pg, $totalItems, 'transactions') ?>
         <table class="items-table" id="auditTable">
             <thead>
                 <tr>
-                    <th ondrop="dropSearch(event, this)" ondragover="allowDrop(event)">Date / Time</th>
-                    <th ondrop="dropSearch(event, this)" ondragover="allowDrop(event)">Part Name</th>
-                    <th ondrop="dropSearch(event, this)" ondragover="allowDrop(event)">SKU / Internal Code</th>
-                    <th ondrop="dropSearch(event, this)" ondragover="allowDrop(event)">Change</th>
-                    <th ondrop="dropSearch(event, this)" ondragover="allowDrop(event)">Reason</th>
-                    <th ondrop="dropSearch(event, this)" ondragover="allowDrop(event)">Reference</th>
-                    <th ondrop="dropSearch(event, this)" ondragover="allowDrop(event)">Actor</th>
+                    <th  class="col-min"><?= __e('logi.inventory_audit.date_time') ?></th>
+                    <th  class="col-main"><?= __e('logi.inventory_audit.part_name') ?></th>
+                    <th  class="col-min"><?= __e('logi.inventory_audit.sku_internal_code') ?></th>
+                    <th  class="col-min"><?= __e('logi.inventory_audit.change') ?></th>
+                    <th  class="col-main"><?= __e('logi.inventory_audit.reason') ?></th>
+                    <th  class="col-min"><?= __e('logi.inventory_audit.reference') ?></th>
+                    <th  class="col-min"><?= __e('logi.inventory_audit.actor') ?></th>
+                </tr>
+                <tr class="filter-row">
+                    <th><input type="text" class="col-filter" data-col="0" placeholder="<?= __e('logi.inventory_audit.filter') ?>" data-cn="<?= WCC_CN ?>" data-on-keyup="filterTable()" data-css="width:100%; box-sizing:border-box; padding:4px; border-radius:4px; border:1px solid var(--panel-border); background:rgba(0,0,0,0.1); color:var(--text-primary);"></th>
+                    <th><input type="text" class="col-filter" data-col="1" placeholder="<?= __e('logi.inventory_audit.filter') ?>" data-cn="<?= WCC_CN ?>" data-on-keyup="filterTable()" data-css="width:100%; box-sizing:border-box; padding:4px; border-radius:4px; border:1px solid var(--panel-border); background:rgba(0,0,0,0.1); color:var(--text-primary);"></th>
+                    <th><input type="text" class="col-filter" data-col="2" placeholder="<?= __e('logi.inventory_audit.filter') ?>" data-cn="<?= WCC_CN ?>" data-on-keyup="filterTable()" data-css="width:100%; box-sizing:border-box; padding:4px; border-radius:4px; border:1px solid var(--panel-border); background:rgba(0,0,0,0.1); color:var(--text-primary);"></th>
+                    <th><input type="text" class="col-filter" data-col="3" placeholder="<?= __e('logi.inventory_audit.filter') ?>" data-cn="<?= WCC_CN ?>" data-on-keyup="filterTable()" data-css="width:100%; box-sizing:border-box; padding:4px; border-radius:4px; border:1px solid var(--panel-border); background:rgba(0,0,0,0.1); color:var(--text-primary);"></th>
+                    <th><input type="text" class="col-filter" data-col="4" placeholder="<?= __e('logi.inventory_audit.filter') ?>" data-cn="<?= WCC_CN ?>" data-on-keyup="filterTable()" data-css="width:100%; box-sizing:border-box; padding:4px; border-radius:4px; border:1px solid var(--panel-border); background:rgba(0,0,0,0.1); color:var(--text-primary);"></th>
+                    <th><input type="text" class="col-filter" data-col="5" placeholder="<?= __e('logi.inventory_audit.filter') ?>" data-cn="<?= WCC_CN ?>" data-on-keyup="filterTable()" data-css="width:100%; box-sizing:border-box; padding:4px; border-radius:4px; border:1px solid var(--panel-border); background:rgba(0,0,0,0.1); color:var(--text-primary);"></th>
+                    <th><input type="text" class="col-filter" data-col="6" placeholder="<?= __e('logi.inventory_audit.filter') ?>" data-cn="<?= WCC_CN ?>" data-on-keyup="filterTable()" data-css="width:100%; box-sizing:border-box; padding:4px; border-radius:4px; border:1px solid var(--panel-border); background:rgba(0,0,0,0.1); color:var(--text-primary);"></th>
                 </tr>
             </thead>
             <tbody>
@@ -289,63 +251,65 @@ require_once __DIR__ . '/../inc/head.php';
                     $hasRef = (!empty($t['reference_type']) && !empty($t['reference_id']));
                     $isClickable = $hasRef && in_array($t['reference_type'], ['work_orders', 'purchase_orders']);
                     $rowClass = $isClickable ? 'parent-row' : '';
-                    $onClick = $isClickable ? "onclick=\"toggleAuditAccordion({$t['ledger_id']}, '{$t['reference_type']}', '{$t['reference_id']}', this)\"" : '';
+                    /* the details loader reads these (see the script above); each value escaped once */
+                    $rowAttrs = $isClickable
+                        ? ' data-ledger="' . (int)$t['ledger_id'] . '" data-ref-type="' . htmlspecialchars((string)$t['reference_type'], ENT_QUOTES, 'UTF-8')
+                          . '" data-ref-id="' . htmlspecialchars((string)$t['reference_id'], ENT_QUOTES, 'UTF-8') . '"'
+                        : '';
                     
-                    $reasonMap = [
-                        'po_receipt' => 'PO Received',
-                        'wo_consume' => 'WO Consumption',
-                        'ticket_consume' => 'Ticket Consumption',
-                        'manual_adj' => 'Manual Adjustment',
-                        'initial_stock' => 'Initial Stock'
-                    ];
-                    $reasonLabel = $reasonMap[$t['reason']] ?? htmlspecialchars($t['reason']);
+                    /* was an English map whose fallback was escaped here AND again at output */
+                    $reasonLabel = __enum('inv.reason', (string)$t['reason']);
                 ?>
-                <tr class="<?= $rowClass ?>" <?= $onClick ?>>
-                    <td style="white-space:nowrap; color:var(--text-secondary);">
+                <tr class="<?= htmlspecialchars((string)($rowClass), ENT_QUOTES, 'UTF-8') ?>"<?= $rowAttrs ?>>
+                    <td data-cn="<?= WCC_CN ?>" data-css="white-space:nowrap; color:var(--text-secondary);">
                         <?php if($isClickable): ?>
                         <span class="row-arrow"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg></span>
                         <?php endif; ?>
-                        <?= date('M j, Y H:i', strtotime($t['created_at'])) ?>
+                        <?= wcc_date('M j, Y H:i', strtotime((string)$t['created_at'])) ?>
                     </td>
-                    <td style="font-weight:bold; color:var(--text-primary);"><?= htmlspecialchars($t['part_name'] ?? 'Unknown Part') ?></td>
-                    <td style="color:var(--text-accent);"><?= htmlspecialchars($t['internal_code'] ?? '—') ?></td>
-                    <td><span class="qty-badge <?= $qtyClass ?>"><?= $qtyStr ?></span></td>
+                    <td data-cn="<?= WCC_CN ?>" data-css="font-weight:bold; color:var(--text-primary);"><?= htmlspecialchars($t['part_name'] ?? __('logi.inventory_audit.unknown_part')) ?></td>
+                    <td data-cn="<?= WCC_CN ?>" data-css="color:var(--text-accent);"><?= htmlspecialchars($t['internal_code'] ?? '—') ?></td>
+                    <td><span class="qty-badge <?= htmlspecialchars((string)($qtyClass), ENT_QUOTES, 'UTF-8') ?>"><?= htmlspecialchars((string)($qtyStr), ENT_QUOTES, 'UTF-8') ?></span></td>
                     <td>
-                        <span style="background:rgba(255,255,255,0.05); padding:4px 8px; border-radius:8px; font-size:0.85em; border:1px solid rgba(255,255,255,0.1);">
-                            <?= $reasonLabel ?>
+                        <span data-cn="<?= WCC_CN ?>" data-css="background:rgba(255,255,255,0.05); padding:4px 8px; border-radius:8px; font-size:0.85em; border:1px solid rgba(255,255,255,0.1);">
+                            <?= htmlspecialchars((string)($reasonLabel), ENT_QUOTES, 'UTF-8') ?>
                         </span>
-                    </td>
-                    <td>
-                        <?php if (!empty($t['reference_type']) && !empty($t['reference_id'])): ?>
-                            <span style="color:var(--text-secondary); font-size:0.85em; text-transform:uppercase;"><?= htmlspecialchars($t['reference_type']) ?>:</span> 
-                            <strong style="color:var(--text-primary);"><?= htmlspecialchars($t['reference_id']) ?></strong>
-                        <?php else: ?>
-                            <span style="color:var(--text-secondary);">—</span>
+                        <?php if (!empty($t['notes'])): /* OP-96: why this row differs from what was entered; it was searchable and never shown */ ?>
+                        <div dir="auto" data-cn="<?= WCC_CN ?>" data-css="font-size:0.8em; color:var(--text-secondary); margin-top:4px;"><?= htmlspecialchars((string)$t['notes'], ENT_QUOTES, 'UTF-8') ?></div>
                         <?php endif; ?>
                     </td>
                     <td>
-                        <span style="display:inline-flex; align-items:center; gap:6px; background:rgba(0,0,0,0.2); padding:2px 8px; border-radius:12px; font-size:0.85em; border:1px solid rgba(255,255,255,0.05);">
-                            👤 <?= htmlspecialchars($t['username'] ?? 'System') ?>
+                        <?php if (!empty($t['reference_type']) && !empty($t['reference_id'])): ?>
+                            <span data-cn="<?= WCC_CN ?>" data-css="color:var(--text-secondary); font-size:0.85em; text-transform:uppercase;"><?= htmlspecialchars(__enum('inv.ref', (string)$t['reference_type'])) ?>:</span> 
+                            <strong data-cn="<?= WCC_CN ?>" data-css="color:var(--text-primary);"><?= htmlspecialchars((string)$t['reference_id']) ?></strong>
+                        <?php else: ?>
+                            <span data-cn="<?= WCC_CN ?>" data-css="color:var(--text-secondary);">—</span>
+                        <?php endif; ?>
+                    </td>
+                    <td>
+                        <span data-cn="<?= WCC_CN ?>" data-css="display:inline-flex; align-items:center; gap:6px; background:rgba(0,0,0,0.2); padding:2px 8px; border-radius:12px; font-size:0.85em; border:1px solid rgba(255,255,255,0.05);">
+                            👤 <?= htmlspecialchars($t['username'] ?? __('logi.inventory_audit.system_user')) ?>
                         </span>
                     </td>
                 </tr>
                 <?php if ($isClickable): ?>
-                <tr class="child-row" id="audit-details-<?= $t['ledger_id'] ?>">
-                    <td colspan="7" style="padding:0;">
-                        <div class="child-content">Loading details...</div>
+                <tr class="child-row" id="audit-details-<?= htmlspecialchars((string)($t['ledger_id']), ENT_QUOTES, 'UTF-8') ?>">
+                    <td colspan="7" data-cn="<?= WCC_CN ?>" data-css="padding:0;">
+                        <div class="child-content"><?= __e('logi.inventory_audit.loading_details') ?></div>
                     </td>
                 </tr>
                 <?php endif; ?>
                 <?php endforeach; ?>
                 <?php if (empty($transactions)): ?>
                 <tr>
-                    <td colspan="7" style="text-align:center; padding:30px; color:var(--text-secondary);">No inventory transactions found.</td>
+                    <td colspan="7" data-cn="<?= WCC_CN ?>" data-css="text-align:center; padding:30px; color:var(--text-secondary);"><?= __e('logi.inventory_audit.no_transactions') ?></td>
                 </tr>
                 <?php endif; ?>
             </tbody>
         </table>
     </div>
-</div>
+</main>
 
+<?= wcc_pager_script($pg, $totalItems) ?>
 </body>
 </html>

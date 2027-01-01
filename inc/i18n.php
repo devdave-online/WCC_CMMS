@@ -71,11 +71,11 @@ function wcc_locale_catalog(): array
     return $cat;
 }
 
-/** @var array<string, string>|null */
+/* Lazily booted by wcc_i18n_boot(): DICT and FALLBACK become array<string,string>,
+   LOCALE a string. Not expressible as @var - $GLOBALS entries carry no declared type,
+   and claiming one contradicts the native array<mixed>. */
 $GLOBALS['WCC_I18N_DICT'] = null;
-/** @var array<string, string>|null */
 $GLOBALS['WCC_I18N_FALLBACK'] = null;
-/** @var string|null */
 $GLOBALS['WCC_I18N_LOCALE'] = null;
 
 function wcc_locale_normalize(?string $code): string
@@ -178,6 +178,20 @@ function wcc_i18n_boot(?string $locale = null): void
 
 /**
  * @param array<string, string|int|float> $vars
+ *
+ * Taint is tracked per call site: a call's result carries the taint of THAT call's $vars only.
+ * Unspecialized, one caller passing request data made all ~4,000 __() results tainted to the
+ * taint gate (2026-10-03: 500 findings from one vendor error). The wrappers below are specialized
+ * too, and the ones that call __() also declare @psalm-flow: Psalm 5 drops a parameter's taint
+ * through a specialized call nested in another function.
+ * Gate trap: Psalm follows a call into these helpers only when the calling file reaches this file
+ * through require/include. A bait file without that include reported no flow through them either
+ * way, and on 2026-10-03 that was misread as "specialization loses flows" (_audit/run_taint.php).
+ * The flow is declared, not left to Psalm to find in the body: a run on 8 threads (2026-10-15) lost
+ * the body's $vars -> strtr -> return path and missed the gate's __() bait, while every helper
+ * declaring @psalm-flow was still reported.
+ * @psalm-taint-specialize
+ * @psalm-flow ($key, $vars) -> return
  */
 function __(string $key, array $vars = []): string
 {
@@ -188,16 +202,124 @@ function __(string $key, array $vars = []): string
     $fb   = $GLOBALS['WCC_I18N_FALLBACK'] ?? [];
     $str  = $dict[$key] ?? $fb[$key] ?? $key;
     if ($vars !== []) {
+        // One pass, longest name first: ':page' never eats the start of ':pages', and a
+        // substituted value is never rescanned for another placeholder.
+        $map = [];
+        $rtl = (bool)(wcc_locale_catalog()[(string)$GLOBALS['WCC_I18N_LOCALE']]['rtl'] ?? false);
         foreach ($vars as $name => $value) {
-            $str = str_replace(':' . $name, (string)$value, $str);
+            $map[':' . $name] = $rtl ? wcc_rtl_date((string)$value) : (string)$value;
         }
+        $str = strtr($str, $map);
     }
     return $str;
 }
 
+/**
+ * A date inside a right-to-left sentence keeps its order: after an Arabic letter the browser shows 2026-12-24 as
+ * 24-12-2026, so the date travels between U+2066 and U+2069 (an invisible left-to-right island). The twin is in
+ * js/wcc-i18n.js; _audit/verify_i18n_rtl.php keeps the two alike.
+ */
+function wcc_rtl_date(string $v): string
+{
+    return preg_match('/^\d{4}-\d{2}(-\d{2}([ T]\d{2}:\d{2}(:\d{2})?)?)?$/D', $v) === 1 ? "\u{2066}" . $v . "\u{2069}" : $v;
+}
+
+/**
+ * @psalm-taint-specialize
+ * @psalm-flow ($key, $vars) -> return
+ * @psalm-taint-escape html
+ * @psalm-taint-escape has_quotes
+ */
 function __e(string $key, array $vars = []): string
 {
     return htmlspecialchars(__($key, $vars), ENT_QUOTES, 'UTF-8');
+}
+
+/**
+ * What a person reads for a stored English enum value: __enum('tooling.status', 'In Use') looks up
+ * tooling.status.in_use and falls back to the value itself - a value outside the list (a legacy or
+ * site-specific one) shows as stored rather than as a raw key. Unescaped, like __().
+ * @psalm-taint-specialize
+ * @psalm-flow ($value) -> return
+ */
+function __enum(string $prefix, ?string $value): string
+{
+    $v = (string)$value;
+    if ($v === '') {
+        return '';
+    }
+    $key = $prefix . '.' . trim((string)preg_replace('/[^a-z0-9]+/', '_', strtolower($v)), '_');
+    $s = __($key);
+    return $s === $key ? $v : $s;
+}
+
+/**
+ * A count in a sentence: key.one for exactly 1, key.other for every other number, :n filled in.
+ * Two forms only - a pack whose language has more (ru, pl, ar ...) phrases .other so it reads for
+ * any count ("Days: :n") rather than picking a wrong ending.
+ * @psalm-taint-specialize
+ * @psalm-flow ($key, $vars) -> return
+ */
+function __n(string $key, int|float $n, array $vars = []): string
+{
+    return __($key . ((float)$n === 1.0 ? '.one' : '.other'), ['n' => $n] + $vars);
+}
+
+/**
+ * date() with the month and weekday NAMES in the reader's language: M F D l come from
+ * cal.month_short.N / cal.month_long.N / cal.dow_short.W / cal.dow_long.W (W: 0 = Sunday), every
+ * other format character is date()'s own, and a backslash escapes as it does in date(). English
+ * packs carry exactly what date() prints, so English output is unchanged. Unescaped.
+ */
+function wcc_date(string $format, ?int $ts = null): string
+{
+    $ts ??= time();
+    $names = [
+        'M' => ['cal.month_short.', 'n'], 'F' => ['cal.month_long.', 'n'],
+        'D' => ['cal.dow_short.', 'w'],   'l' => ['cal.dow_long.', 'w'],
+    ];
+    $out = '';
+    $run = '';
+    $len = strlen($format);
+    for ($i = 0; $i < $len; $i++) {
+        $c = $format[$i];
+        if ($c === '\\' && $i + 1 < $len) {            /* keep the escape for date() to honour */
+            $run .= $c . $format[++$i];
+            continue;
+        }
+        if (!isset($names[$c])) {
+            $run .= $c;
+            continue;
+        }
+        if ($run !== '') { $out .= date($run, $ts); $run = ''; }
+        [$prefix, $idx] = $names[$c];
+        $key = $prefix . date($idx, $ts);
+        $s = __($key);
+        $out .= $s === $key ? date($c, $ts) : $s;
+    }
+    return $run === '' ? $out : $out . date($run, $ts);
+}
+
+/**
+ * A translation as a JS string literal for an inline <script>: the HEX flags leave no < > & ' " inside it.
+ * @psalm-taint-specialize
+ * @psalm-flow ($key, $vars) -> return
+ */
+function __js(string $key, array $vars = []): string
+{
+    return (string)json_encode(__($key, $vars), JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT);
+}
+
+/**
+ * The same literal for handler code inside an HTML attribute: a data-on-* value calling f() with __jsa('k') as its argument.
+ * @psalm-taint-specialize
+ * @psalm-flow ($key, $vars) -> return
+ * @psalm-taint-escape html
+ * @psalm-taint-escape has_quotes
+ */
+function __jsa(string $key, array $vars = []): string
+{
+    return htmlspecialchars(__js($key, $vars), ENT_QUOTES, 'UTF-8');
 }
 
 function wcc_set_locale(string $locale, bool $persist = false, ?int $userId = null): string
@@ -242,6 +364,19 @@ function wcc_i18n_js_dict(): array
         wcc_i18n_boot();
     }
     return $GLOBALS['WCC_I18N_DICT'] ?? [];
+}
+
+/**
+ * The URL of the browser dictionary for a locale. It is served with a one-day public cache, so the URL
+ * has to change whenever its CONTENT can: the locale pack AND en.json, because the response carries the
+ * English fallback too. Versioning by the locale pack alone meant a key added to en.json reached a German
+ * reader's t() only a day later - showing the raw key ("pcm.matrix.saved") until then.
+ */
+function wcc_i18n_js_url(string $locale): string
+{
+    $dir = wcc_i18n_lang_dir();
+    $m = max((int)@filemtime($dir . '/' . basename($locale) . '.json'), (int)@filemtime($dir . '/en.json'));
+    return '/api/v1/i18n.js.php?l=' . rawurlencode($locale) . '&v=' . (defined('WCC_UI_VERSION') ? WCC_UI_VERSION : '0') . '-' . $m;
 }
 
 function wcc_i18n_js_fallback(): array

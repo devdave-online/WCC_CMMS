@@ -9,6 +9,7 @@ import com.example.wcc_companion_app.data.local.dao.PendingMediaDao
 import com.example.wcc_companion_app.data.local.dao.PendingOpDao
 import com.example.wcc_companion_app.data.local.dao.TicketDao
 import com.example.wcc_companion_app.data.local.dao.ToolingDao
+import com.example.wcc_companion_app.data.local.dao.WorkBlockDao
 import com.example.wcc_companion_app.data.local.dao.WorkOrderDao
 import dagger.Module
 import dagger.Provides
@@ -24,11 +25,15 @@ object DatabaseModule {
     @Provides
     @Singleton
     fun provideDatabase(@ApplicationContext context: Context): WccDatabase {
+        // CA-04: upgrades MIGRATE (queued work survives an app update). Only the pre-queue builds
+        // (v1-v3) and a downgrade (developer installs only) may still start from an empty database.
         return Room.databaseBuilder(
             context,
             WccDatabase::class.java,
             "wcc_companion.db"
-        ).fallbackToDestructiveMigration()
+        ).addMigrations(*com.example.wcc_companion_app.data.local.Migrations.ALL)
+            .fallbackToDestructiveMigrationFrom(true, 1, 2, 3)
+            .fallbackToDestructiveMigrationOnDowngrade(true)
             .build()
     }
 
@@ -39,4 +44,5 @@ object DatabaseModule {
     @Provides fun toolingDao(db: WccDatabase): ToolingDao = db.toolingDao()
     @Provides fun workOrderDao(db: WccDatabase): WorkOrderDao = db.workOrderDao()
     @Provides fun pendingMediaDao(db: WccDatabase): PendingMediaDao = db.pendingMediaDao()
+    @Provides fun workBlockDao(db: WccDatabase): WorkBlockDao = db.workBlockDao()
 }

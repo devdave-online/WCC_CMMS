@@ -275,7 +275,7 @@ img { max-width: 100%; }
 
 /* .dash-box: historically used alongside .dashboard-container but never defined.
    Defined as a no-op so the markup is valid; remove per page during migration. */
-.dash-box {}
+.dash-box { display: block; }
 
 .auth-container, .form-container {
     background: var(--panel-bg);
@@ -507,6 +507,27 @@ table.data-table tbody tr.parent-row > td:has(.pill-btn),
 table.data-table tbody tr.parent-row > td:has(a.pill-btn) {
     white-space: nowrap;
 }
+/* ...unless even the widest box the viewport allows cannot hold one line per cell (long languages,
+   many columns): wcc-ui.js then sets data-wcc-wrap and the cells wrap inside their columns rather
+   than being clipped off the right edge with their controls (release check R18b). */
+table.data-table[data-wcc-wrap] tbody tr.parent-row > td,
+table.data-table[data-wcc-wrap] tbody tr.parent-row > td:has(button),
+table.data-table[data-wcc-wrap] tbody tr.parent-row > td:has(.pill-btn),
+table.data-table[data-wcc-wrap] thead tr:first-child > th,
+table.data-table[data-wcc-wrap] tbody tr.parent-row > td:has(a.pill-btn) {
+    white-space: normal;
+    overflow-wrap: break-word;   /* break a word only when it cannot fit on its own line */
+}
+
+/* Right-to-left pages (ar, ur): most stored data is Latin - "3-Axis Machining Centre 01". Inside an RTL
+   cell the bidi algorithm carried the leading "3-" to the far end and showed "Axis Machining Centre-3
+   01". plaintext gives each cell's text its own direction from its first strong character, so Latin
+   data reads left-to-right and Arabic text stays right-to-left. */
+[dir="rtl"] td,
+[dir="rtl"] th,
+[dir="rtl"] .data-pair span {
+    unicode-bidi: plaintext;
+}
 
 .child-content {
     margin: 0 var(--space-4) var(--space-5) !important;
@@ -562,6 +583,12 @@ tr.priority-idle { animation: purplePulse 1.5s infinite ease-in-out !important; 
 .badge-normal   { background: var(--info-bg);    color: var(--info);    border-color: var(--info-border); }
 .badge-low      { background: var(--success-bg); color: var(--success); border-color: var(--success-border); }
 
+/* Custom Criticality Badges */
+.badge-crit-b   { background: rgba(250, 204, 21, 0.15); color: #facc15; border-color: rgba(250, 204, 21, 0.4); } /* Yellow 400 */
+.badge-crit-c   { background: rgba(16, 185, 129, 0.15); color: #10b981; border-color: rgba(16, 185, 129, 0.4); } /* Emerald 500 */
+body.light-theme .badge-crit-b { color: #a16207; border-color: #facc15; } /* Yellow 800 */
+body.light-theme .badge-crit-c { color: #047857; border-color: #34d399; } /* Emerald 700 */
+
 .status-open, .status-escalated, .status-pending, .status-closed {
     display: inline-flex; align-items: center; gap: var(--space-1);
     padding: 4px 10px; border-radius: var(--radius-full);
@@ -602,14 +629,14 @@ tr.priority-idle { animation: purplePulse 1.5s infinite ease-in-out !important; 
 /* ---- Parts consumption line items (WO / ticket takeover) ---- */
 #selected_used_parts { display: flex; flex-direction: column; gap: var(--space-2); margin-top: var(--space-2); }
 .wcc-part-row {
-    display: flex; align-items: center; gap: var(--space-4);
+    display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4);
     padding: 10px 14px;
     background: var(--surface-1);
     border: 1px solid var(--panel-border);
     border-radius: var(--radius-md);
 }
 .wcc-part-info { flex: 1; min-width: 0; }
-.wcc-part-name { font-weight: 700; color: var(--text-primary); }
+.wcc-part-name { font-weight: 700; color: var(--text-primary); overflow-wrap: anywhere; }
 .wcc-part-code { color: var(--text-muted); font-size: var(--fs-xs); margin-left: 6px; font-family: monospace; }
 .wcc-part-stock { font-size: var(--fs-xs); color: var(--text-secondary); margin-top: 3px; }
 .wcc-part-stock.warn { color: var(--warning); }
@@ -636,6 +663,24 @@ tr.priority-idle { animation: purplePulse 1.5s infinite ease-in-out !important; 
     transition: background var(--transition-fast), color var(--transition-fast);
 }
 .wcc-part-remove:hover { background: var(--danger); color: #fff; }
+/* the legacy blanket rule below sizes every input in .form-container with !important: without this the stepper's number
+   box was 246 px wide and a row pushed a phone-width page sideways. A long part name wraps above its stepper (.wcc-part-row). */
+.form-container .wcc-qty-stepper .qty-input {
+    display: inline-block !important;
+    width: 56px !important;
+    height: 32px;
+    padding: 0 4px !important;
+    margin: 0 !important;
+    border: none !important;
+    background: transparent !important;
+    text-align: center;
+}
+@media (max-width: 768px) {
+    .wcc-part-info { flex: 1 1 100%; }
+    .wcc-qty-stepper { margin-inline-start: auto; }
+    .wcc-qty-stepper .qty-btn, .wcc-part-remove { width: 44px; height: 44px; }
+    .form-container .wcc-qty-stepper .qty-input { height: 44px; }
+}
 
 /* ---- XMB wave background (behind all content, above the body gradient) ---- */
 #wccWaveBg {
@@ -678,7 +723,7 @@ tr.priority-idle { animation: purplePulse 1.5s infinite ease-in-out !important; 
 .wcc-notif-item.unread { background: var(--info-bg); border-left-color: var(--text-accent); }
 .wcc-notif-ico { font-size: 1.1em; line-height: 1.4; flex-shrink: 0; }
 .wcc-notif-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
-.wcc-notif-msg { color: var(--text-primary); text-decoration: none; word-break: break-word; }
+.wcc-notif-msg { color: var(--text-primary); text-decoration: none; overflow-wrap: anywhere; }
 a.wcc-notif-msg:hover { color: var(--text-accent); text-decoration: underline; }
 .wcc-notif-time { font-size: var(--fs-xs); color: var(--text-muted); }
 
@@ -886,14 +931,16 @@ select option { background: var(--modal-bg); color: var(--input-text); }
 }
 .ticket-info span { color: var(--text-secondary); }
 .btn-group { display: flex; gap: var(--space-4); margin-top: var(--space-7); }
-.btn-escalate, .btn-finish, .btn-close {
+.btn-escalate, .btn-finish, .btn-close, .btn-hold {
     flex: 1; padding: 12px; border: none; border-radius: var(--radius-sm);
     font-size: var(--fs-lg); font-weight: 700; cursor: pointer; color: #ffffff;
     transition: background var(--transition-base);
     font-family: inherit;
 }
-.btn-escalate { background: var(--orange-600); } .btn-escalate:hover { background: var(--orange-700); }
-.btn-finish { background: var(--emerald-500); } .btn-finish:hover { background: #059669; }
+.btn-escalate { background: var(--orange-600); } .btn-escalate:hover:not(:disabled) { background: var(--orange-700); }
+.btn-finish { background: var(--emerald-500); } .btn-finish:hover:not(:disabled) { background: #059669; }
+.btn-hold { background: var(--amber-700); } .btn-hold:hover:not(:disabled) { background: #92400e; }   /* OP-64: save and put on hold */
+.btn-escalate:disabled, .btn-finish:disabled, .btn-close:disabled, .btn-hold:disabled { background: var(--surface-3); color: var(--text-muted); cursor: not-allowed; opacity: 0.6; }
 .action-card {
     background: var(--surface-1);
     padding: var(--space-4);
@@ -965,7 +1012,7 @@ select option { background: var(--modal-bg); color: var(--input-text); }
     position: absolute !important;
     width: 1px; height: 1px;
     margin: -1px; padding: 0; border: 0;
-    clip: rect(0 0 0 0); clip-path: inset(50%);
+    clip-path: inset(50%);
     overflow: hidden; white-space: nowrap;
 }
 
@@ -987,10 +1034,13 @@ select option { background: var(--modal-bg); color: var(--input-text); }
         padding: var(--space-5) var(--space-4);
         border-radius: var(--radius-lg);
     }
+    /* the floating menu button (#mobileNavToggle: fixed, 15 px from the corner, 48 px) sat on left-aligned page titles -
+       "Event History Archive", "Active Tickets" (OP-39). Content starts below it, as PCM pages already do. */
+    .dashboard-container { padding-top: 68px; }
     .page-header h1, .page-header h2, .page-title,
     .header-flex h1, .header-flex h2 { font-size: var(--fs-xl); }
     /* Comfortable touch targets on handhelds */
-    .nav-btn, .btn, .action-btn, .btn-escalate, .btn-finish, .btn-close { min-height: 44px; }
+    .nav-btn, .btn, .action-btn, .btn-escalate, .btn-finish, .btn-close, .btn-hold { min-height: 44px; }
     th, td { padding: var(--space-3); }
     .btn-group { flex-direction: column; }
     .wcc-modal { padding: 0; align-items: flex-end; }
@@ -1045,7 +1095,12 @@ select option { background: var(--modal-bg); color: var(--input-text); }
         flex-shrink: 0;
     }
     .table-cards td:not([data-label]) { justify-content: flex-end; }
-    .table-cards .child-row.active { display: block; }
+    /* .child-row's display:none (above) was outranked by ".table-cards tbody tr", so on a phone every detail row stood
+       open and a tapped one collapsed to a sliver (2026-10-15). Hidden until opened - by the .active class or by a script
+       setting display:table-row, the two ways pages open them. */
+    .table-cards tbody tr.child-row { display: none; }
+    .table-cards tbody tr.child-row.active,
+    .table-cards tbody tr.child-row[style*="table-row"] { display: block !important; }
     .table-cards .child-row > td { display: block; padding: 0 !important; text-align: left; }
     .table-cards .child-content { margin: var(--space-2) 0 !important; border-radius: var(--radius-md) !important; }
 }
@@ -1055,6 +1110,8 @@ select option { background: var(--modal-bg); color: var(--input-text); }
    ========================================================================== */
 .wcc-sidebar {
     --sidebar-accent: var(--accent);
+    --nav-row: 42px;
+    --nav-section-h: 28px;
     position: fixed;
     top: 0; left: 0; bottom: 0;
     width: var(--sidebar-w);
@@ -1064,7 +1121,7 @@ select option { background: var(--modal-bg); color: var(--input-text); }
     border-right: 1px solid var(--sidebar-border);
     z-index: 10000;
     transition: width 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-    overflow-x: hidden;
+    overflow: hidden;
     white-space: nowrap;
     display: flex;
     flex-direction: column;
@@ -1072,17 +1129,36 @@ select option { background: var(--modal-bg); color: var(--input-text); }
 }
 .wcc-sidebar.open { width: var(--sidebar-w-open); }
 
+.wcc-sidebar-nav {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    position: relative;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(148, 163, 184, 0.45) transparent;
+}
+.wcc-sidebar-nav::-webkit-scrollbar { width: 6px; }
+.wcc-sidebar-nav::-webkit-scrollbar-thumb {
+    background: rgba(148, 163, 184, 0.4);
+    border-radius: 99px;
+}
+.wcc-sidebar-nav::-webkit-scrollbar-track { background: transparent; }
+
 .wcc-brand {
     display: flex;
     align-items: center;
-    padding: 20px 15px;
+    flex-shrink: 0;
+    height: 60px;
+    padding: 0 14px;
     color: var(--sidebar-accent);
     font-weight: 800;
     font-size: 1.2em;
     letter-spacing: 1px;
     border-bottom: 1px solid var(--sidebar-border);
-    margin-bottom: 10px;
-    justify-content: space-between;
+    position: relative;
 }
 .menu-toggle {
     background: none;
@@ -1092,19 +1168,31 @@ select option { background: var(--modal-bg); color: var(--input-text); }
     font-size: 1.5em;
     font-family: inherit;
     color: var(--sidebar-text);
-    margin-right: 15px;
+    width: 32px;
+    height: 32px;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     transition: color var(--transition-fast);
 }
 .menu-toggle:hover { color: var(--sidebar-accent); }
 .wcc-brand .brand-text {
     opacity: 0;
     transition: opacity 0.2s;
-    flex-grow: 1;
+    position: absolute;
+    left: 50px;
+    right: 10px;
     display: inline-flex;
     align-items: center;
     gap: 8px;
+    pointer-events: none;
 }
-.wcc-sidebar.open .wcc-brand .brand-text { opacity: 1; transition-delay: 0.1s; }
+.wcc-sidebar.open .wcc-brand .brand-text {
+    opacity: 1;
+    transition-delay: 0.1s;
+    pointer-events: auto;
+}
 /* Companion orb — same asset as Android ic_launcher (mipmap-xxxhdpi) */
 .wcc-brand-mark {
     width: 28px;
@@ -1147,16 +1235,18 @@ select option { background: var(--modal-bg); color: var(--input-text); }
     display: flex;
     align-items: center;
     padding: 0 10px;
-    height: 42px;
+    height: var(--nav-row);
+    min-height: var(--nav-row);
     color: var(--sidebar-text);
     text-decoration: none;
     font-weight: 600;
     border-left: 3px solid transparent;
-    margin: 2px 0;
+    margin: 0;
     box-sizing: border-box;
     position: relative;
     z-index: 1;
-    transition: transform 0.2s cubic-bezier(0.4, 0, 0.2, 1), color 0.2s, background 0.2s, border-left 0.2s;
+    flex-shrink: 0;
+    transition: color 0.2s, background 0.2s, border-left 0.2s;
 }
 /* The theme toggle is a <button> with the same look */
 button.wcc-nav-link {
@@ -1185,7 +1275,6 @@ button.wcc-nav-link {
 .wcc-sidebar.open .wcc-nav-link .text { opacity: 1; transition-delay: 0.1s; }
 .wcc-nav-link:hover, .wcc-nav-link.active {
     color: var(--sidebar-accent);
-    transform: scale(1.01);
     z-index: 2;
 }
 .wcc-nav-link:hover .icon, .wcc-nav-link.active .icon { transform: scale(1.05); }
@@ -1228,82 +1317,85 @@ button.wcc-nav-link {
     border-left: 4px solid var(--sidebar-accent);
 }
 
-/* Section headings — fixed height so icons never shift between states */
+/* Section headings — same box in both states so icons never shift */
 .nav-section {
     font-size: var(--fs-xs);
     font-weight: 700;
     letter-spacing: 1.2px;
     text-transform: uppercase;
     color: var(--text-muted);
-    padding: 8px 0 4px 12px;
-    margin-top: 6px;
+    padding: 0 12px;
+    margin: 0;
     border-top: 1px solid var(--sidebar-border);
     box-sizing: border-box;
-    height: 30px;
+    height: var(--nav-section-h);
+    min-height: var(--nav-section-h);
+    display: flex;
+    align-items: center;
+    flex-shrink: 0;
+    overflow: hidden;
+    position: relative;
 }
 .wcc-sidebar:not(.open) .nav-section {
-    height: 30px;
-    padding: 0;
-    margin-top: 6px;
-    border: none;
-    display: block;
-    overflow: hidden;
     color: transparent;
-    position: relative;
 }
 .wcc-sidebar:not(.open) .nav-section::after {
     content: '';
     position: absolute;
-    top: 50%;
     left: 12px;
     right: 12px;
     height: 1px;
     background: var(--sidebar-border);
-    transform: translateY(-50%);
 }
 
-/* Footer + widget containers */
+/* Footer + widget containers — overlay both states in a fixed-height slot */
 .wcc-sidebar-footer {
     margin-top: auto;
     display: flex;
     flex-direction: column;
     width: 100%;
-    padding-bottom: 10px;
+    padding-bottom: 8px;
+    flex-shrink: 0;
 }
 .sidebar-widget-container {
     position: relative;
     width: 100%;
-    display: flex;
-    align-items: center;
-    min-height: 48px;
-    margin: 4px 0;
+    height: 52px;
+    min-height: 52px;
+    margin: 0;
+    flex-shrink: 0;
+    overflow: hidden;
+}
+.sidebar-widget-timer {
+    height: 72px;
+    min-height: 72px;
 }
 .collapsed-widget {
     position: absolute;
-    left: 15px;
-    width: 30px;
+    inset: 0 auto 0 0;
+    width: var(--sidebar-w);
     opacity: 1;
-    transition: opacity 0.2s, transform 0.2s;
+    transition: opacity 0.2s;
     display: flex;
     justify-content: center;
     align-items: center;
 }
 .wcc-sidebar.open .collapsed-widget {
     opacity: 0;
-    transform: scale(0.5);
     pointer-events: none;
 }
 .expanded-widget {
+    position: absolute;
+    inset: 0;
     opacity: 0;
+    visibility: hidden;
     transition: opacity 0.2s, visibility 0.2s;
     pointer-events: none;
-    width: var(--sidebar-w-open);
     box-sizing: border-box;
-    padding: 0 15px;
-}
-.wcc-sidebar:not(.open) .expanded-widget {
-    position: absolute;
-    visibility: hidden;
+    padding: 6px 12px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
 }
 .wcc-sidebar.open .expanded-widget {
     opacity: 1;
@@ -1340,7 +1432,7 @@ button.wcc-nav-link {
     font-weight: 800;
     letter-spacing: 2px;
     text-transform: uppercase;
-    margin-bottom: 8px;
+    margin-bottom: 4px;
 }
 #blockContainer { display: flex; gap: 3px; width: 100%; flex-wrap: wrap; }
 .time-block {
@@ -1471,7 +1563,7 @@ button.wcc-nav-link {
    ========================================================================== */
 
 /* Old modal system (.modal/.modal-content/.vault-modal-content) — migrate to .wcc-modal */
-.modal { display: none; position: fixed; z-index: 10000; left: 0; top: 0; width: 100%; height: 100%; background-color: rgba(2, 6, 23, 0.55); }
+.modal { display: none; position: fixed; z-index: 10000; left: 0; top: 0; width: 100%; height: 100%; overflow-y: auto; background-color: rgba(2, 6, 23, 0.55); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); align-items: flex-start; justify-content: center; padding: 5vh 0; box-sizing: border-box; }
 .modal-content {
     background-color: var(--modal-bg); color: var(--modal-text);
     margin: 5% auto; padding: var(--space-7);
@@ -1595,3 +1687,130 @@ button.expander-btn { display: none !important; }
     .step-node { margin: 0; flex-shrink: 0; }
     .step-label { margin-bottom: 0; font-size: var(--fs-sm); }
 }
+
+/* ==========================================================================
+   9. WCC CUSTOM DATETIME PICKER
+   ========================================================================== */
+.wcc-dt-picker {
+    position: absolute;
+    background: var(--panel-bg);
+    border: 1px solid var(--border-color);
+    border-radius: 12px;
+    padding: 15px;
+    box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+    z-index: 100000;
+    width: 320px;
+    font-family: inherit;
+    color: var(--text-primary);
+    display: none;
+    backdrop-filter: blur(10px);
+}
+.wcc-dt-picker.open {
+    display: block;
+    animation: fadeInScale 0.2s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+}
+@keyframes fadeInScale {
+    0% { opacity: 0; transform: scale(0.95) translateY(-10px); }
+    100% { opacity: 1; transform: scale(1) translateY(0); }
+}
+.wcc-dt-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; font-weight: 600; font-size: 1.1em; }
+.wcc-dt-header button {
+    background: none; border: none; color: var(--text-primary); font-size: 1.5em; cursor: pointer;
+    border-radius: 4px; padding: 0 12px; transition: background 0.2s; line-height: 1;
+}
+.wcc-dt-header button:hover { background: rgba(255,255,255,0.1); }
+.wcc-dt-days { display: grid; grid-template-columns: repeat(7, 1fr); text-align: center; font-size: 0.8em; color: var(--text-secondary); margin-bottom: 8px; font-weight: bold; }
+.wcc-dt-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; }
+.wcc-dt-grid .wcc-dt-day {
+    text-align: center; padding: 8px 0; cursor: pointer; border-radius: 4px; font-size: 0.95em;
+    transition: background 0.1s, transform 0.1s;
+}
+.wcc-dt-grid .wcc-dt-day:not(.empty):hover { background: rgba(255,255,255,0.1); transform: scale(1.1); }
+.wcc-dt-grid .wcc-dt-day.selected { background: var(--wcc-blue, #3b82f6); color: white; font-weight: bold; }
+.wcc-dt-grid .wcc-dt-day.empty { cursor: default; }
+.wcc-dt-time { display: flex; gap: 15px; margin-top: 15px; padding-top: 15px; border-top: 1px solid var(--border-color); justify-content: center; }
+.wcc-dt-time-col { display: flex; flex-direction: column; align-items: center; gap: 5px; }
+.wcc-dt-time-col label { font-size: 0.75em; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 1px; font-weight: bold; }
+.wcc-dt-time-col select {
+    background: rgba(0,0,0,0.2); color: var(--text-primary); border: 1px solid var(--border-color);
+    padding: 8px; border-radius: 6px; font-size: 1.2em; width: 75px; text-align: center; cursor: pointer;
+    outline: none; transition: border-color 0.2s;
+}
+.wcc-dt-time-col select:focus { border-color: var(--wcc-blue, #3b82f6); }
+.wcc-dt-time-col select option { background: #1e293b; color: white; }
+.wcc-dt-actions { margin-top: 20px; text-align: center; }
+.wcc-dt-actions button { width: 100%; padding: 10px; font-size: 1em; }
+
+/* ==========================================================================
+   TABLE LAYOUT RESTRUCTURING
+   Added to cap extremely wide data tables and fix spacing issues.
+   ========================================================================== */
+.table-container {
+    max-width: 1500px;
+    margin: 0 auto;
+    border-radius: var(--radius-md);
+}
+
+.data-table {
+    width: 100%;
+    table-layout: auto;
+}
+
+/* 
+ * .col-min prevents utility columns (UUID, checkboxes, status badges, actions)
+ * from stretching unnecessarily. 
+ */
+.data-table th.col-min,
+.data-table td.col-min {
+    width: 1%;
+    white-space: nowrap;
+}
+
+/* 
+ * .col-main allows descriptive columns (Name, Description, Title) 
+ * to take up the remaining space dynamically.
+ */
+.data-table th.col-main,
+.data-table td.col-main {
+    width: auto;
+    white-space: normal;
+}
+
+/* People & Competence qualification checks (inc/pcm_gate.php pcm_gate_notice_html) - on CMMS pages */
+.wcc-gate-notice { margin: 0 0 var(--space-5, 20px); padding: 14px 18px; border-radius: 12px; border: 1px solid; line-height: 1.5; }
+.wcc-gate-notice strong { display: block; font-size: 1.05em; margin-bottom: 4px; }
+.wcc-gate-notice p { margin: 6px 0 0; color: var(--text-secondary); }
+.wcc-gate-notice ul { margin: 6px 0 0; padding-inline-start: 20px; color: var(--text-primary); }
+.wcc-gate-notice.is-block { background: var(--danger-bg); border-color: var(--danger-border); }
+.wcc-gate-notice.is-block strong { color: var(--danger); }
+.wcc-gate-notice.is-warn { background: var(--warning-bg); border-color: var(--warning-border); }
+.wcc-gate-notice.is-warn strong { color: var(--warning); }
+.wcc-gate-notice.is-override { background: var(--info-bg); border-color: var(--info-border); }
+.wcc-gate-notice.is-override strong { color: var(--info); }
+.wcc-gate-notice .wcc-gate-more { font-size: 0.9em; }
+
+/* X-09: an entry that arrived from the phone well after it was made, or after the ticket / work order was closed */
+.entry-mark{display:inline-block;margin-left:6px;padding:0 6px;border-radius:8px;font-size:0.8em;line-height:1.5;color:var(--text-secondary);border:1px solid var(--panel-border);background:transparent}
+.ticket-photos{margin-top:12px}
+.ticket-photos-head{font-weight:700;font-size:var(--fs-sm);color:var(--text-accent);margin-bottom:6px}
+.ticket-photos-row{display:flex;flex-wrap:wrap;gap:10px}
+.ticket-photo{margin:0;width:150px}
+.ticket-photo img{display:block;width:150px;height:112px;object-fit:cover;border-radius:var(--radius-sm);border:1px solid var(--panel-border);background:var(--surface-1)}
+.ticket-photo figcaption{margin-top:4px;font-size:0.8em;color:var(--text-secondary);overflow-wrap:anywhere}
+.ticket-photo-cap{display:block;color:var(--text-primary)}
+.ticket-photo-meta{display:block}
+.entry-mark.is-after{color:var(--warning);border-color:var(--warning-border);background:var(--warning-bg)}
+
+/* OP-109: a search box over a <select> (js/wcc-combo.js) */
+.wcc-combo { position: relative; width: 100%; }
+.wcc-combo > select[hidden] { display: none !important; }
+.wcc-combo-box { width: 100%; box-sizing: border-box; padding: 8px 10px; border-radius: 6px; background: var(--input-bg); border: 1px solid var(--input-border); color: var(--text-primary); font: inherit; }
+.wcc-combo-list { position: absolute; inset-inline: 0; top: 100%; z-index: 1000; max-height: 240px; overflow-y: auto; background: var(--modal-bg, var(--panel-bg));
+                  border: 1px solid var(--panel-border); border-radius: var(--radius-sm); box-shadow: var(--shadow-2); }
+.wcc-combo-list[hidden] { display: none; }
+.wcc-combo-item { padding: 9px 10px; cursor: pointer; border-bottom: 1px solid var(--panel-border); color: var(--text-primary); font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.wcc-combo-item.is-empty { color: var(--text-secondary); }
+.wcc-combo-item[aria-selected="true"] { font-weight: 700; color: var(--text-accent); }
+.wcc-combo-item.is-at, .wcc-combo-item:hover { background: var(--btn-hover-bg); }
+.wcc-combo-none { padding: 10px; color: var(--text-muted); }
+.wcc-combo-hint { display: block; margin: -6px 0 12px; font-size: 0.85em; color: var(--text-secondary); }

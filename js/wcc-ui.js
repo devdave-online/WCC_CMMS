@@ -135,9 +135,10 @@ function wccUpdateSearchMatchCount(visible, total, filtering) {
             : (visible + ' of ' + total);
         el.setAttribute('data-filtering', '1');
     } else {
-        el.textContent = (typeof t === 'function')
-            ? t('search.n_records', { total: total })
-            : (total + ' records');
+        /* "1 records" on every list page until 2026-10-15 - a count needs the plural helper */
+        el.textContent = (typeof tn === 'function')
+            ? tn('search.n_records_count', total, { total: total })
+            : (total + (total === 1 ? ' record' : ' records'));
         el.setAttribute('data-filtering', '0');
     }
 }
@@ -169,6 +170,40 @@ function wccRefreshSearchMatchCount(rows, filtering, opts) {
     wccUpdateSearchMatchCount(visible, total, filtering);
 }
 window.wccRefreshSearchMatchCount = wccRefreshSearchMatchCount;
+
+/**
+ * Per-tab view state for list pages (search text, filter tokens, dropdowns, scroll, expanded rows).
+ * sessionStorage: it survives a reload, a redirect after a save and coming back from another page,
+ * and dies with the tab - no stale filter greets anyone tomorrow. Every call is a no-op when storage
+ * is unavailable (private mode, blocked site data). First user: _eam/setup_vault_equipment.php (F012).
+ *
+ * @param {string} key storage key, e.g. 'wcc_vault_equip_view'
+ * @param {object} state a plain, JSON-serialisable object
+ */
+function wccSaveViewState(key, state) {
+    try { sessionStorage.setItem(key, JSON.stringify(state)); } catch (e) { /* storage blocked or full */ }
+}
+window.wccSaveViewState = wccSaveViewState;
+
+/**
+ * @param {string} key the key wccSaveViewState() wrote
+ * @returns {object|null} the stored object, or null when absent, unreadable or not an object
+ */
+function wccLoadViewState(key) {
+    try {
+        var raw = sessionStorage.getItem(key);
+        if (!raw) return null;
+        var parsed = JSON.parse(raw);
+        return (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : null;
+    } catch (e) { return null; }
+}
+window.wccLoadViewState = wccLoadViewState;
+
+/** Forget a stored view state (a page's "Clear filters"). */
+function wccClearViewState(key) {
+    try { sessionStorage.removeItem(key); } catch (e) { /* storage blocked */ }
+}
+window.wccClearViewState = wccClearViewState;
 
 /* ==========================================================================
    1. THEME
@@ -204,7 +239,7 @@ function wccUpdateThemeToggleUI() {
 function toggleTheme() {
     var isLight = document.documentElement.classList.toggle('light-theme');
     if (document.body) document.body.classList.toggle('light-theme', isLight);
-    try { localStorage.setItem('theme', isLight ? 'light' : 'dark'); } catch (e) {}
+    try { localStorage.setItem('wcc-theme', isLight ? 'light' : 'dark'); } catch (e) {}
     wccUpdateThemeToggleUI();
     /* Charts and other listeners can re-skin on this event */
     window.dispatchEvent(new CustomEvent('wcc:themechange', { detail: { theme: isLight ? 'light' : 'dark' } }));
@@ -327,7 +362,12 @@ document.addEventListener('DOMContentLoaded', function () {
  */
 function wccLockAccordionTableColumns(table) {
     if (!table || !table.tHead) return;
-    var ths = table.tHead.querySelectorAll('tr th');
+    /* The FIRST header row only. querySelectorAll('tr th') also took the filter row underneath -
+       one <th> per column again, each holding a width:100% input - so the widths were summed
+       twice, the table's min-width came out double, and on Inventory the Name column alone was
+       1,711 px wide with every other column pushed off the right edge (release check R18). */
+    var headRow = table.tHead.rows[0];
+    var ths = headRow ? headRow.cells : [];
     if (!ths.length) return;
 
     var dash = table.closest('.dashboard-container');
@@ -335,6 +375,7 @@ function wccLockAccordionTableColumns(table) {
     var SLACK_PX = 24; // padding buffer so longest cell fits cleanly
 
     // Measure with auto layout at content size (clear any previous lock)
+    table.removeAttribute('data-wcc-wrap');
     table.style.tableLayout = 'auto';
     table.style.width = 'max-content';
     table.style.minWidth = '';
@@ -368,6 +409,78 @@ function wccLockAccordionTableColumns(table) {
     var total = 0;
     for (c = 0; c < colCount; c++) total += widths[c];
     if (total < 80) return; // not laid out yet
+
+    /* Growing the box only helps up to the width the viewport can give it. Past that the box was
+       grown anyway, overflow:hidden clipped the right-hand columns, and their controls could not be
+       reached at all (release check R18b: Users 1599px, Toolings 1485px in a 1340px box - and every
+       longer language, German first, pushed more tables over). When one line per cell cannot fit,
+       the cells wrap inside proportional columns instead: everything stays visible, still no
+       sidescroll. data-wcc-wrap switches the CSS nowrap rule off (css/global.css). */
+    if (dash && dash.parentElement) {
+        var pcs = window.getComputedStyle(dash.parentElement);
+        var dcs = window.getComputedStyle(dash);
+        var room = dash.parentElement.clientWidth
+            - (parseFloat(pcs.paddingLeft) || 0) - (parseFloat(pcs.paddingRight) || 0)
+            - (parseFloat(dcs.paddingLeft) || 0) - (parseFloat(dcs.paddingRight) || 0)
+            - (parseFloat(dcs.borderLeftWidth) || 0) - (parseFloat(dcs.borderRightWidth) || 0);
+        if (room > 0 && total + SLACK_PX > room) {
+            /* Only wide, text-heavy columns give up room. Narrow ones - badges, dates, codes, and any
+               cell whose own markup says nowrap - keep their natural width: scaling every column by
+               the same factor squeezed a status badge to one letter per line and pushed a nowrap
+               date over its neighbour (Arabic Users table). */
+            var RIGID_MAX = 160;
+            var firstRow = rows.length ? rows[0].children : [];
+            var rigid = [], rigidTotal = 0, flexTotal = 0, flexCount = 0;
+            for (c = 0; c < colCount; c++) {
+                var cellNowrap = firstRow[c] && firstRow[c].style && firstRow[c].style.whiteSpace === 'nowrap';
+                rigid[c] = widths[c] <= RIGID_MAX || !!cellNowrap;
+                if (rigid[c]) { rigidTotal += widths[c]; } else { flexTotal += widths[c]; flexCount++; }
+            }
+            var usable = room - SLACK_PX;
+            var flexRoom = usable - rigidTotal;
+            var px = [];
+            for (c = 0; c < colCount; c++) {
+                if (flexCount > 0 && flexRoom >= flexCount * 80) {
+                    px[c] = rigid[c] ? widths[c] : widths[c] * flexRoom / flexTotal;
+                } else {
+                    px[c] = widths[c] * usable / total;   /* nothing sensible to shrink: share it all */
+                }
+            }
+            /* ...but never below what the column can shrink to. A header that is ONE word cannot wrap
+               ("HAUPTANSPRECHPARTNER", 200px): shrunk to 140px it ran 44px into the next header
+               (German vendor vault). Measure each column's min-content with wrapping on, raise any
+               column below it, and take the difference back from columns that still have room. */
+            table.setAttribute('data-wcc-wrap', '1');
+            table.style.tableLayout = 'auto';
+            table.style.width = 'min-content';
+            var minW = [];
+            for (c = 0; c < colCount; c++) { minW[c] = Math.ceil(ths[c].getBoundingClientRect().width); }
+            var deficit = 0, give = 0;
+            for (c = 0; c < colCount; c++) {
+                if (px[c] < minW[c]) { deficit += minW[c] - px[c]; px[c] = minW[c]; }
+                else { give += px[c] - minW[c]; }
+            }
+            if (deficit > 0 && give > 0) {
+                var share = Math.min(1, deficit / give);
+                for (c = 0; c < colCount; c++) {
+                    if (px[c] > minW[c]) { px[c] -= (px[c] - minW[c]) * share; }
+                }
+            }
+            usable = 0;
+            for (c = 0; c < colCount; c++) { usable += px[c]; }
+            table.style.minWidth = '';
+            table.style.width = '100%';
+            table.style.tableLayout = 'fixed';
+            for (c = 0; c < colCount; c++) {
+                ths[c].style.width = ((px[c] / usable) * 100).toFixed(3) + '%';
+                ths[c].style.minWidth = '';
+            }
+            dash.style.maxWidth = BASE_DASH_MAX + 'px';
+            dash.style.overflowX = 'hidden';
+            table.setAttribute('data-wcc-cols-locked', '1');
+            return;
+        }
+    }
 
     table.style.minWidth = Math.ceil(total) + 'px';
     table.style.width = '100%';
@@ -442,7 +555,7 @@ document.addEventListener('DOMContentLoaded', function () {
     scrollBtn.type = 'button';
     scrollBtn.textContent = '↑';
     scrollBtn.id = 'globalScrollTopBtn';
-    scrollBtn.setAttribute('aria-label', 'Scroll to top');
+    scrollBtn.setAttribute('aria-label', (typeof t === 'function') ? t('nav.scroll_to_top') : 'Scroll to top');
     document.body.appendChild(scrollBtn);
 
     window.addEventListener('scroll', function () {
@@ -470,10 +583,25 @@ function closeWccModal(id) {
     if (m) m.classList.remove('open');
 }
 
-/* About modal — mechanics preserved exactly (display block/none) */
+/* About modal — mechanics preserved exactly (display block/none), now with lazy load */
 function openAboutModal() {
     var m = document.getElementById('wccAboutModal');
-    if (m) m.style.display = 'block';
+    if (m) {
+        m.style.display = 'block';
+    } else {
+        var container = document.getElementById('wccAboutModalContainer');
+        if (!container) return;
+        fetch('/api/v1/about_modal.php')
+            .then(function(res) { return res.text(); })
+            .then(function(html) {
+                container.innerHTML = html;
+                /* its own script (the support section) arrives inert through innerHTML */
+                if (window.WCC && WCC.runFragmentScripts) { WCC.runFragmentScripts(container); }
+                var newlyLoaded = document.getElementById('wccAboutModal');
+                if (newlyLoaded) newlyLoaded.style.display = 'block';
+            })
+            .catch(function(err) { console.error('Failed to load About modal', err); });
+    }
 }
 function closeAboutModal() {
     var m = document.getElementById('wccAboutModal');
@@ -497,6 +625,37 @@ document.addEventListener('click', function (e) {
     if (e.target.classList && e.target.classList.contains('wcc-modal') && e.target.classList.contains('open')) {
         e.target.classList.remove('open');
     }
+});
+
+/* The older dialogs (.modal) close with a <span class="close">: it took no keyboard focus, had no name for a screen
+   reader, and Escape did nothing - only .wcc-modal dialogs listened for it (43 such controls on 9 pages, found
+   2026-10-15). Each becomes a button for the keyboard and assistive technology (Enter or Space presses it), and Escape
+   presses the close control of the dialog that is showing. The page's own close handler runs either way. */
+function wccUpgradeCloseControls(root) {
+    (root || document).querySelectorAll('span.close').forEach(function (el) {
+        if (el.getAttribute('role') === 'button') return;
+        el.setAttribute('role', 'button');
+        el.setAttribute('tabindex', '0');
+        if (!el.getAttribute('aria-label')) {
+            el.setAttribute('aria-label', typeof t === 'function' ? t('common.close') : 'Close');
+        }
+    });
+}
+document.addEventListener('DOMContentLoaded', function () { wccUpgradeCloseControls(document); });
+document.addEventListener('keydown', function (e) {
+    var el = e.target;
+    if ((e.key === 'Enter' || e.key === ' ') && el && el.classList && el.classList.contains('close') && el.getAttribute('role') === 'button') {
+        e.preventDefault();
+        el.click();
+        return;
+    }
+    if (e.key !== 'Escape') return;
+    var shown = Array.prototype.filter.call(document.querySelectorAll('.modal'), function (m) {
+        return window.getComputedStyle(m).display !== 'none';
+    });
+    var top = shown[shown.length - 1];
+    var x = top ? top.querySelector('.close') : null;
+    if (x) x.click();
 });
 
 /* ==========================================================================
@@ -542,6 +701,7 @@ function wccConfettiBurst(opts) {
     if (!document.getElementById('wccConfettiStyle')) {
         var st = document.createElement('style');
         st.id = 'wccConfettiStyle';
+        st.nonce = (window.WCC && WCC.cn) || '';   /* the strict policy admits a created style element only with the nonce */
         st.textContent = '@keyframes wccConfettiFall{0%{transform:translate3d(0,-10px,0) rotate(0deg);opacity:1}100%{transform:translate3d(var(--wcc-cx,0),110vh,0) rotate(720deg);opacity:0}}';
         document.head.appendChild(st);
     }
@@ -641,3 +801,256 @@ if (typeof window.toggleAccordion === 'undefined') {
         }
     };
 }
+
+/* ==========================================================================
+   8. WCC CUSTOM DATETIME PICKER
+   ========================================================================== */
+class WccDateTimePicker {
+    constructor(inputEl) {
+        this.input = inputEl;
+        this.input.type = 'text';
+        this.input.readOnly = true;
+        this.input.style.cursor = 'pointer';
+        
+        let initialVal = this.input.value;
+        this.currentDate = new Date();
+        if (initialVal) {
+            let parsed = new Date(initialVal);
+            if (!isNaN(parsed)) this.currentDate = parsed;
+        }
+        this.selectedDate = new Date(this.currentDate);
+
+        this.pickerEl = null;
+        this.isOpen = false;
+
+        this.initDOM();
+        this.bindEvents();
+        this.updateDisplay();
+
+        /* The field now SHOWS m/d/Y H:i, and a form posts what a field shows. Hand the form the ISO value a
+           datetime-local input would have sent (2026-10-14: the PCM gate override and the rebuilt PPCL/PPR pages
+           posted the display text, which their servers refused). 'formdata' covers a normal submit and any
+           new FormData(form); the visible text stays as it is. */
+        const form = this.input.form;
+        if (form && this.input.name) {
+            form.addEventListener('formdata', (e) => {
+                if (this.input.dataset.iso) { e.formData.set(this.input.name, this.input.dataset.iso); }
+            });
+        }
+    }
+    
+    initDOM() {
+        this.pickerEl = document.createElement('div');
+        this.pickerEl.className = 'wcc-dt-picker';
+        
+        let hours = Array.from({length: 24}, (_, i) => `<option value="${i}">${i.toString().padStart(2, '0')}</option>`).join('');
+        let mins = Array.from({length: 60}, (_, i) => `<option value="${i}">${i.toString().padStart(2, '0')}</option>`).join('');
+        
+        this.pickerEl.innerHTML = `
+            <div class="wcc-dt-header">
+                <button type="button" class="wcc-dt-prev">&lsaquo;</button>
+                <div class="wcc-dt-month"></div>
+                <button type="button" class="wcc-dt-next">&rsaquo;</button>
+            </div>
+            <div class="wcc-dt-days">
+                <div>Su</div><div>Mo</div><div>Tu</div><div>We</div><div>Th</div><div>Fr</div><div>Sa</div>
+            </div>
+            <div class="wcc-dt-grid"></div>
+            <div class="wcc-dt-time">
+                <div class="wcc-dt-time-col">
+                    <label>Hour (24h)</label>
+                    <select class="wcc-dt-hour">${hours}</select>
+                </div>
+                <div class="wcc-dt-time-col">
+                    <label>Minute</label>
+                    <select class="wcc-dt-minute">${mins}</select>
+                </div>
+            </div>
+            <div class="wcc-dt-actions">
+                <button type="button" class="action-btn wcc-dt-ok">Confirm</button>
+            </div>
+        `;
+        document.body.appendChild(this.pickerEl);
+    }
+    
+    bindEvents() {
+        this.input.addEventListener('click', (e) => { e.stopPropagation(); this.togglePicker(); });
+        this.pickerEl.addEventListener('click', (e) => e.stopPropagation());
+        document.addEventListener('click', () => { if (this.isOpen) this.closePicker(); });
+        
+        this.pickerEl.querySelector('.wcc-dt-prev').addEventListener('click', () => {
+            this.currentDate.setMonth(this.currentDate.getMonth() - 1);
+            this.renderCalendar();
+        });
+        
+        this.pickerEl.querySelector('.wcc-dt-next').addEventListener('click', () => {
+            this.currentDate.setMonth(this.currentDate.getMonth() + 1);
+            this.renderCalendar();
+        });
+        
+        this.pickerEl.querySelector('.wcc-dt-ok').addEventListener('click', () => {
+            let h = this.pickerEl.querySelector('.wcc-dt-hour').value;
+            let m = this.pickerEl.querySelector('.wcc-dt-minute').value;
+            this.selectedDate.setHours(parseInt(h, 10));
+            this.selectedDate.setMinutes(parseInt(m, 10));
+            this.updateDisplay();
+            this.closePicker();
+            this.input.dispatchEvent(new Event('change', { bubbles: true }));
+        });
+    }
+    
+    renderCalendar() {
+        let monthName = this.currentDate.toLocaleString('default', { month: 'long', year: 'numeric' });
+        this.pickerEl.querySelector('.wcc-dt-month').textContent = monthName;
+        
+        let grid = this.pickerEl.querySelector('.wcc-dt-grid');
+        grid.innerHTML = '';
+        
+        let firstDay = new Date(this.currentDate.getFullYear(), this.currentDate.getMonth(), 1).getDay();
+        let daysInMonth = new Date(this.currentDate.getFullYear(), this.currentDate.getMonth() + 1, 0).getDate();
+        
+        for (let i = 0; i < firstDay; i++) {
+            grid.insertAdjacentHTML('beforeend', '<div class="wcc-dt-day empty"></div>');
+        }
+        
+        for (let i = 1; i <= daysInMonth; i++) {
+            let day = document.createElement('div');
+            day.className = 'wcc-dt-day';
+            day.textContent = i;
+            if (this.selectedDate.getFullYear() === this.currentDate.getFullYear() &&
+                this.selectedDate.getMonth() === this.currentDate.getMonth() &&
+                this.selectedDate.getDate() === i) {
+                day.classList.add('selected');
+            }
+            day.addEventListener('click', () => {
+                this.selectedDate = new Date(this.currentDate.getFullYear(), this.currentDate.getMonth(), i);
+                this.renderCalendar();
+            });
+            grid.appendChild(day);
+        }
+    }
+    
+    updateDisplay() {
+        let m = (this.selectedDate.getMonth() + 1).toString().padStart(2, '0');
+        let d = this.selectedDate.getDate().toString().padStart(2, '0');
+        let y = this.selectedDate.getFullYear();
+        let hh = this.selectedDate.getHours().toString().padStart(2, '0');
+        let mm = this.selectedDate.getMinutes().toString().padStart(2, '0');
+        
+        this.input.value = `${m}/${d}/${y} ${hh}:${mm}`;
+        this.input.dataset.iso = `${y}-${m}-${d}T${hh}:${mm}`;
+    }
+    
+    togglePicker() { if (this.isOpen) this.closePicker(); else this.openPicker(); }
+    
+    openPicker() {
+        this.pickerEl.querySelector('.wcc-dt-hour').value = this.selectedDate.getHours();
+        this.pickerEl.querySelector('.wcc-dt-minute').value = this.selectedDate.getMinutes();
+        this.renderCalendar();
+        
+        let rect = this.input.getBoundingClientRect();
+        this.pickerEl.style.top = (rect.bottom + window.scrollY + 5) + 'px';
+        this.pickerEl.style.left = (rect.left + window.scrollX) + 'px';
+        this.pickerEl.classList.add('open');
+        this.isOpen = true;
+    }
+    
+    closePicker() { this.pickerEl.classList.remove('open'); this.isOpen = false; }
+}
+
+/* ==========================================================================
+   9. WCC CUSTOM TIME PICKER
+   ========================================================================== */
+class WccTimePicker {
+    constructor(inputEl) {
+        this.input = inputEl;
+        this.input.type = 'text';
+        this.input.readOnly = true;
+        this.input.style.cursor = 'pointer';
+        
+        let initialVal = this.input.value;
+        this.selectedDate = new Date();
+        if (initialVal) {
+            let parts = initialVal.split(':');
+            if (parts.length >= 2) {
+                this.selectedDate.setHours(parseInt(parts[0], 10));
+                this.selectedDate.setMinutes(parseInt(parts[1], 10));
+            }
+        }
+        
+        this.pickerEl = null;
+        this.isOpen = false;
+        
+        this.initDOM();
+        this.bindEvents();
+        this.updateDisplay();
+    }
+    
+    initDOM() {
+        this.pickerEl = document.createElement('div');
+        this.pickerEl.className = 'wcc-dt-picker';
+        this.pickerEl.style.width = '240px';
+        
+        let hours = Array.from({length: 24}, (_, i) => `<option value="${i}">${i.toString().padStart(2, '0')}</option>`).join('');
+        let mins = Array.from({length: 60}, (_, i) => `<option value="${i}">${i.toString().padStart(2, '0')}</option>`).join('');
+        
+        this.pickerEl.innerHTML = `
+            <div class="wcc-dt-time" data-cn="${WCC.cn}" data-css="margin-top:0; padding-top:0; border-top:none;">
+                <div class="wcc-dt-time-col">
+                    <label>Hour (24h)</label>
+                    <select class="wcc-dt-hour">${hours}</select>
+                </div>
+                <div class="wcc-dt-time-col">
+                    <label>Minute</label>
+                    <select class="wcc-dt-minute">${mins}</select>
+                </div>
+            </div>
+            <div class="wcc-dt-actions">
+                <button type="button" class="action-btn wcc-dt-ok">Confirm</button>
+            </div>
+        `;
+        document.body.appendChild(this.pickerEl);
+    }
+    
+    bindEvents() {
+        this.input.addEventListener('click', (e) => { e.stopPropagation(); this.togglePicker(); });
+        this.pickerEl.addEventListener('click', (e) => e.stopPropagation());
+        document.addEventListener('click', () => { if (this.isOpen) this.closePicker(); });
+        
+        this.pickerEl.querySelector('.wcc-dt-ok').addEventListener('click', () => {
+            let h = this.pickerEl.querySelector('.wcc-dt-hour').value;
+            let m = this.pickerEl.querySelector('.wcc-dt-minute').value;
+            this.selectedDate.setHours(parseInt(h, 10));
+            this.selectedDate.setMinutes(parseInt(m, 10));
+            this.updateDisplay();
+            this.closePicker();
+            this.input.dispatchEvent(new Event('change', { bubbles: true }));
+        });
+    }
+    
+    updateDisplay() {
+        let hh = this.selectedDate.getHours().toString().padStart(2, '0');
+        let mm = this.selectedDate.getMinutes().toString().padStart(2, '0');
+        this.input.value = `${hh}:${mm}`;
+    }
+    
+    togglePicker() { if (this.isOpen) this.closePicker(); else this.openPicker(); }
+    
+    openPicker() {
+        this.pickerEl.querySelector('.wcc-dt-hour').value = this.selectedDate.getHours();
+        this.pickerEl.querySelector('.wcc-dt-minute').value = this.selectedDate.getMinutes();
+        
+        let rect = this.input.getBoundingClientRect();
+        this.pickerEl.style.top = (rect.bottom + window.scrollY + 5) + 'px';
+        this.pickerEl.style.left = (rect.left + window.scrollX) + 'px';
+        this.pickerEl.classList.add('open');
+        this.isOpen = true;
+    }
+    
+    closePicker() { this.pickerEl.classList.remove('open'); this.isOpen = false; }
+}
+
+document.addEventListener('DOMContentLoaded', function() {
+    document.querySelectorAll("input[type='datetime-local']").forEach(el => new WccDateTimePicker(el));
+    document.querySelectorAll("input[type='time']").forEach(el => new WccTimePicker(el));
+});

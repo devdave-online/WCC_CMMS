@@ -1,9 +1,13 @@
 <?php
+
+require_once __DIR__ . '/../../inc/i18n.php';   /* __() / __e() below - loaded here, not assumed */
 /**
- * Companion — signed-in user achievements (gamified proficiencies + manual skills).
+ * Companion — signed-in user achievements.
  *
- * Read-only. Reuses inc/gamification.php ladder and inc/techident.php aliases.
- * Does not modify _mgmt pages. Category icons come from skill_automation_config.
+ * Read-only. The proficiency ladder comes from People & Competence (inc/pcm_experience.php) since
+ * 2026-10-01, in the response shape the installed Android app already parses. Viewing it re-counts
+ * the person first when their figures were last counted before today. manual_skills are the person's
+ * active credentials (certificates, licences) from PCM; ones awaiting approval are counted in cert_pending.
  *
  * GET → {
  *   status, data: {
@@ -16,29 +20,45 @@ header('Content-Type: application/json');
 
 require_once __DIR__ . '/../../inc/db.php';
 require_once __DIR__ . '/../../inc/techident.php';
-require_once __DIR__ . '/../../inc/gamification.php';
 
 $pdo = get_wcc_db_connection();
 
 // Companion may arrive with PHPSESSID (loginForm) OR Basic Auth only (/me path).
 // Accept either so Profile achievements work after cold start without a web session.
+/* Basic: the sign-in throttle every surface shares (none here until 2026-10-12), identity for this
+   request only (it used to become a cookie session), refused while the picture passcode is on. */
+/* a paired device first (inc/devices.php): the companion's way in while the passcode is on */
+require_once __DIR__ . '/../../inc/devices.php';
+if (wcc_device_token_from_request() !== '') {
+    $dev = wcc_device_auth($pdo);
+    if (!$dev['ok']) {
+        [$code, $msg] = wcc_device_refusal($dev);
+        http_response_code($code);
+        echo json_encode(['status' => 'error', 'message' => $msg]);
+        exit;
+    }
+}
 if (!isset($_SESSION['user_id']) && isset($_SERVER['PHP_AUTH_USER'], $_SERVER['PHP_AUTH_PW'])) {
-    $st = $pdo->prepare('SELECT * FROM users WHERE username = ? LIMIT 1');
-    $st->execute([$_SERVER['PHP_AUTH_USER']]);
-    $u = $st->fetch(PDO::FETCH_ASSOC);
-    if ($u && password_verify($_SERVER['PHP_AUTH_PW'], $u['password_hash'])) {
-        $st_status = strtolower(trim((string)($u['status'] ?? 'active')));
-        if ($st_status === '' || $st_status === 'active') {
-            $_SESSION['user_id'] = (int)$u['user_id'];
-            $_SESSION['username'] = $u['username'];
-            $_SESSION['full_name'] = $u['full_name'] ?? '';
-            $_SESSION['role_level'] = (int)$u['role_level'];
-        }
+    require_once __DIR__ . '/../../inc/signin.php';
+    $basic = wcc_signin_basic($pdo);
+    if (!$basic['ok']) {
+        http_response_code(wcc_signin_basic_status($basic));
+        echo json_encode(['status' => 'error', 'message' => wcc_signin_basic_message($basic)]);
+        exit;
     }
 }
 
 if (!isset($_SESSION['user_id'])) {
+    http_response_code(401);  // was echoing an auth failure with HTTP 200. Audit 2026-09-06
     echo json_encode(['status' => 'error', 'message' => 'Unauthorized']);
+    exit;
+}
+/* The per-request checks auth.php applies to every page - account still active, password change,
+   picture passcode (inc/session_gate.php). This endpoint never includes auth.php. */
+require_once __DIR__ . '/../../inc/session_gate.php';
+if (($wccGate = wcc_session_gate(basename(__FILE__))) !== null) {
+    http_response_code($wccGate['status']);
+    echo json_encode(['status' => 'error', 'message' => $wccGate['message']]);
     exit;
 }
 
@@ -56,188 +76,120 @@ try {
         exit;
     }
 
-    $aliases = wcc_tech_aliases($user);
-    $aliasSlots = wcc_tech_alias_placeholders($aliases);
+    /* The proficiency ladder, rebuilt in People & Competence (inc/pcm_experience.php): hours of real work
+       on the KPI engine's labour rule, per skill and in total. The field names are the ones the installed
+       app parses (they predate the rebuild); tier/tier_icon/tier_color keep their meaning, and each row
+       adds the validated level and whether the hours suggest an assessment. */
+    require_once __DIR__ . '/../../inc/pcm_experience.php';
+    $rows = pcm_experience_of($pdo, $uid);
+    $counted = $rows === [] ? '' : min(array_map(static fn($r) => (string)$r['computed_at'], $rows));
+    if ($counted === '' || $counted < date('Y-m-d 00:00:00')) {
+        try { pcm_experience_refresh($pdo, [$uid]); $rows = pcm_experience_of($pdo, $uid); }
+        catch (Throwable $e) { error_log('[WCC companion achievements] ladder refresh failed: ' . $e->getMessage()); }
+    }
+    $hours = pcm_ladder_hours($pdo);
+    $tierMinH = static fn(int $t): int => $t === 0 ? 0 : $hours[$t - 1];
+    $tierOut = static fn(int $t): array => [
+        'tier' => ucfirst(PCM_LADDER_TIERS[$t]), 'tier_key' => PCM_LADDER_TIERS[$t], 'tier_label' => pcm_ladder_tier_name($t),
+        'tier_icon' => PCM_LADDER_ICONS[$t], 'tier_color' => PCM_LADDER_COLORS[$t],
+    ];
 
-    // Hours per equipment category (same join as users_list / my_profile)
-    $hoursByCat = [];
-    if ($aliases) {
-        $sql = "
-            SELECT e.category, SUM(TIMESTAMPDIFF(MINUTE, ta.action_start, ta.action_end))/60 AS total_hours
-            FROM ticket_actions ta
-            JOIN active_tickets at ON at.ticket_id = ta.ticket_id
-            JOIN equipment e ON e.equip_id = at.equip_id
-            WHERE ta.tech_name IN ($aliasSlots)
-              AND ta.action_start IS NOT NULL
-              AND ta.action_end IS NOT NULL
-              AND e.category IS NOT NULL AND e.category != ''
-            GROUP BY e.category
-        ";
-        $g = $pdo->prepare($sql);
-        $g->execute($aliases);
-        foreach ($g->fetchAll(PDO::FETCH_ASSOC) as $row) {
-            $hoursByCat[$row['category']] = (float)$row['total_hours'];
-        }
+    $ladderOut = [];
+    for ($t = count(PCM_LADDER_TIERS) - 1; $t >= 0; $t--) {
+        $o = $tierOut($t);
+        $ladderOut[] = ['min' => $tierMinH($t), 'tier' => $o['tier'], 'tier_key' => $o['tier_key'], 'label' => $o['tier_label'],
+                        'icon' => $o['tier_icon'], 'color' => $o['tier_color'], 'blurb' => pcm_ladder_tier_blurb($t)];
     }
 
-    // Skill configurator map (only mapped categories score)
-    $cfgByCat = [];
-    try {
-        foreach ($pdo->query(
-            "SELECT equipment_category, skill_name, icon FROM skill_automation_config ORDER BY equipment_category ASC"
-        ) as $cfg) {
-            $cfgByCat[$cfg['equipment_category']] = $cfg;
-        }
-    } catch (Throwable $e) {
-        $cfgByCat = [];
-    }
+    $skills = pcm_skills($pdo);
+    $levels = [];
+    $ps = $pdo->prepare('SELECT skill_id, level, valid_until, requested_level FROM pcm_person_skills WHERE user_id = ?');
+    $ps->execute([$uid]);
+    foreach ($ps->fetchAll(PDO::FETCH_ASSOC) as $r) { $levels[(int)$r['skill_id']] = $r; }
 
-    $ladder = wcc_gamified_tiers();
-    // Progress: fraction from current tier min → next tier min
     $proficiencies = [];
-    foreach ($hoursByCat as $cat => $hours) {
-        if ($hours <= 0 || !isset($cfgByCat[$cat])) {
-            continue;
-        }
-        $cfg = $cfgByCat[$cat];
-        $tier = wcc_gamified_level($hours);
-        $next = wcc_gamified_next($hours);
-
-        $curMin = (float)$tier['min'];
-        if ($next) {
-            $nextMin = (float)$next['tier']['min'];
-            $span = max(0.001, $nextMin - $curMin);
-            $progress = max(0.0, min(1.0, ($hours - $curMin) / $span));
-            $nextPayload = [
-                'tier' => $next['tier']['tier'],
-                'tier_icon' => $next['tier']['icon'],
-                'tier_color' => $next['tier']['color'],
-                'min' => $next['tier']['min'],
-                'remaining_hours' => $next['remaining'],
-            ];
-        } else {
-            $progress = 1.0;
-            $nextPayload = null;
-        }
-
-        $proficiencies[] = [
-            'category' => $cat,
-            'skill_name' => $cfg['skill_name'] ?: $cat,
-            'category_icon' => $cfg['icon'] ?? '',
-            'hours' => round($hours, 1),
-            'tier' => $tier['tier'],
-            'tier_icon' => $tier['icon'],
-            'tier_color' => $tier['color'],
-            'tier_blurb' => $tier['blurb'],
-            'tier_min' => $tier['min'],
-            'next' => $nextPayload,
-            'progress_01' => round($progress, 3),
-        ];
-    }
-
-    // Highest tier first, then hours
-    $tierRank = [];
-    foreach ($ladder as $i => $t) {
-        $tierRank[$t['tier']] = 100 - $i;
-    }
-    usort($proficiencies, function ($a, $b) use ($tierRank) {
-        $ra = $tierRank[$a['tier']] ?? 0;
-        $rb = $tierRank[$b['tier']] ?? 0;
-        if ($ra !== $rb) {
-            return $rb <=> $ra;
-        }
-        return $b['hours'] <=> $a['hours'];
-    });
-
-    $manual = [];
-    $ms = $pdo->prepare(
-        "SELECT skill_name, expiry_date FROM user_skills WHERE user_id = ? ORDER BY skill_name ASC"
-    );
-    $ms->execute([$uid]);
-    $certExpiring = 0;
-    $certExpired = 0;
-    foreach ($ms->fetchAll(PDO::FETCH_ASSOC) as $row) {
-        $exp = wcc_skill_expiry($row['expiry_date'] ?? null);
-        if ($exp['state'] === 'expiring') {
-            $certExpiring++;
-        }
-        if ($exp['state'] === 'expired') {
-            $certExpired++;
-        }
-        $manual[] = [
-            'name' => $row['skill_name'],
-            'expiry_date' => $row['expiry_date'],
-            'state' => $exp['state'],
-            'label' => $exp['label'],
-            'color' => $exp['color'],
-            'icon' => $exp['icon'],
-            'days' => $exp['days'],
-        ];
-    }
-
     $masterCount = 0;
     $expertCount = 0;
-    foreach ($proficiencies as $p) {
-        if ($p['tier'] === 'Master') {
-            $masterCount++;
+    $readyCount = 0;
+    foreach ($rows as $sid => $r) {
+        if ($sid === 0 || !isset($skills[$sid]) || (int)$r['minutes'] <= 0) { continue; }
+        $sk  = $skills[$sid];
+        $std = pcm_ladder_standing((int)$r['minutes'], $hours);
+        $t   = $std['tier'];
+        $status = pcm_ladder_status((int)$r['minutes'], $levels[$sid] ?? null, $hours);
+        $next = null;
+        if ($std['next_minutes'] !== null) {
+            $n = $tierOut($t + 1);
+            $next = ['tier' => $n['tier'], 'tier_key' => $n['tier_key'], 'tier_label' => $n['tier_label'], 'tier_icon' => $n['tier_icon'],
+                     'tier_color' => $n['tier_color'], 'min' => $tierMinH($t + 1),
+                     'remaining_hours' => round(($std['next_minutes'] - (int)$r['minutes']) / 60, 1)];
         }
-        if ($p['tier'] === 'Expert') {
-            $expertCount++;
-        }
-    }
-
-    $ladderOut = array_map(static function ($t) {
-        return [
-            'min' => $t['min'],
-            'tier' => $t['tier'],
-            'icon' => $t['icon'],
-            'color' => $t['color'],
-            'blurb' => $t['blurb'],
+        $lvl = isset($levels[$sid]) ? (int)$levels[$sid]['level'] : 0;
+        $proficiencies[] = $tierOut($t) + [
+            'skill_id' => $sid, 'code' => (string)$sk['code'],
+            'category' => (string)($sk['category'] ?: $sk['code']), 'skill_name' => (string)$sk['name'], 'category_icon' => '',
+            'hours' => round((int)$r['minutes'] / 60, 1), 'minutes' => (int)$r['minutes'],
+            'recent_minutes' => (int)$r['recent_minutes'], 'estimated_minutes' => (int)$r['estimated_minutes'],
+            'tier_blurb' => pcm_ladder_tier_blurb($t), 'tier_min' => $tierMinH($t),
+            'next' => $next, 'progress_01' => round($std['pct'] / 100, 3),
+            'level' => $lvl, 'level_name' => pcm_level_name($lvl), 'status' => $status,
         ];
-    }, $ladder);
-
-    // ── Lifetime career stats (all history, exclude demo seed) ──
-    $lifeTicketsWorked = 0;
-    $lifeWrenchMins = 0;
-    if ($aliases) {
-        $lifeAct = $pdo->prepare(
-            "SELECT COUNT(DISTINCT ticket_id) AS tickets_worked,
-                    COALESCE(SUM(
-                        CASE WHEN action_end > action_start
-                             THEN TIMESTAMPDIFF(MINUTE, action_start, action_end)
-                             ELSE 0 END
-                    ), 0) AS total_mins
-             FROM ticket_actions
-             WHERE tech_name IN ($aliasSlots)
-               AND (fault_type IS NULL OR fault_type <> 'COMPANION_DEMO_SEED')"
-        );
-        $lifeAct->execute($aliases);
-        $lifeRow = $lifeAct->fetch(PDO::FETCH_ASSOC) ?: [];
-        $lifeTicketsWorked = (int)($lifeRow['tickets_worked'] ?? 0);
-        $lifeWrenchMins = (int)($lifeRow['total_mins'] ?? 0);
+        if ($t === 5) { $masterCount++; }
+        if ($t === 4) { $expertCount++; }
+        if ($status === 'ready') { $readyCount++; }
+    }
+    usort($proficiencies, static fn($a, $b) => [array_search($b['tier_key'], PCM_LADDER_TIERS, true), $b['minutes']]
+                                            <=> [array_search($a['tier_key'], PCM_LADDER_TIERS, true), $a['minutes']]);
+    /* certificates: the person's ACTIVE credentials, in the shape the app's ManualSkillDto parses
+       (name, expiry_date, state none|valid|expiring|expired, label, color, icon, days). Ones waiting for
+       approval are counted apart - the installed app has no state for them. */
+    require_once __DIR__ . '/../../inc/pcm_credentials.php';
+    $manual = [];
+    $certExpiring = 0;
+    $certExpired = 0;
+    $credLead = pcm_cred_lead_days($pdo);
+    $cq = $pdo->prepare("SELECT c.status, c.expires_on, t.name, t.code FROM pcm_credentials c JOIN pcm_credential_types t ON t.type_id = c.type_id
+                          WHERE c.user_id = ? AND c.status IN ('active', 'pending') ORDER BY t.name");
+    $cq->execute([$uid]);
+    $credPending = 0;
+    foreach ($cq->fetchAll(PDO::FETCH_ASSOC) as $c) {
+        if ($c['status'] === 'pending') { $credPending++; continue; }
+        $s = pcm_cred_state($c, $credLead);
+        $state = $c['expires_on'] === null ? 'none' : $s['state'];
+        if ($state === 'expiring') { $certExpiring++; }
+        if ($state === 'expired') { $certExpired++; }
+        $label = match ($state) {
+            'none'     => __('pcm.cred.no_expiry'),
+            'expired'  => __n('pcm.cred.st_expired_ago', abs((int)$s['days'])),
+            'expiring' => (int)$s['days'] === 0 ? __('pcm.cred.st_expires_today') : __n('pcm.cred.st_expiring_in', (int)$s['days']),
+            default    => __('pcm.cred.st_valid_until', ['date' => wcc_date('j M Y', (int)strtotime((string)$c['expires_on']))]),
+        };
+        $manual[] = [
+            'name' => (string)$c['name'], 'code' => (string)$c['code'], 'expiry_date' => $c['expires_on'], 'state' => $state, 'label' => $label,
+            'color' => ['none' => '#94a3b8', 'valid' => '#10b981', 'expiring' => '#f97316', 'expired' => '#ef4444'][$state],
+            'icon' => ['none' => '', 'valid' => '', 'expiring' => '⚠️', 'expired' => '⛔'][$state], 'days' => $s['days'],
+        ];
     }
 
+    /* lifetime figures: the ladder's career row (measured minutes, the KPI rule) and the person's own
+       account - never a name match. tickets_closed still reads closed_by, the only record of who closed. */
+    $career = $rows[0] ?? null;
+    $lifeWrenchMins = $career === null ? 0 : (int)$career['minutes'];
+    $tw = $pdo->prepare("SELECT COUNT(DISTINCT a.ticket_id) FROM ticket_actions a JOIN active_tickets t ON t.ticket_id = a.ticket_id
+                          WHERE a.tech_user_id = ? AND t.status = 'CLOSED'");
+    $tw->execute([$uid]);
+    $lifeTicketsWorked = (int)$tw->fetchColumn();
+
+    $aliases = wcc_tech_aliases($user);
     $lifeClosed = 0;
     if ($aliases) {
-        $lc = $pdo->prepare(
-            "SELECT COUNT(*) FROM active_tickets
-             WHERE closed_by IN ($aliasSlots) AND status = 'CLOSED'"
-        );
+        $lc = $pdo->prepare('SELECT COUNT(*) FROM active_tickets WHERE closed_by IN (' . wcc_tech_alias_placeholders($aliases) . ") AND status = 'CLOSED'");
         $lc->execute($aliases);
         $lifeClosed = (int)$lc->fetchColumn();
     }
-
-    $lifeWoDone = 0;
-    try {
-        $lw = $pdo->prepare(
-            "SELECT COUNT(*) FROM work_orders
-             WHERE assigned_to = ? AND status = 'Completed'"
-        );
-        $lw->execute([$uid]);
-        $lifeWoDone = (int)$lw->fetchColumn();
-    } catch (Throwable $e) {
-        $lifeWoDone = 0;
-    }
+    $lw = $pdo->prepare("SELECT COUNT(*) FROM work_orders WHERE completed_by = ? AND status = 'Completed' AND deleted_at IS NULL");
+    $lw->execute([$uid]);
+    $lifeWoDone = (int)$lw->fetchColumn();
 
     $h = intdiv($lifeWrenchMins, 60);
     $m = $lifeWrenchMins % 60;
@@ -248,7 +200,6 @@ try {
     } else {
         $lifeWrenchLabel = "{$m}m";
     }
-
     echo json_encode([
         'status' => 'success',
         'data' => [
@@ -262,6 +213,8 @@ try {
                 'cert_count' => count($manual),
                 'certs_expiring' => $certExpiring,
                 'certs_expired' => $certExpired,
+                'ready_count' => $readyCount,
+                'cert_pending' => $credPending,
             ],
             'lifetime' => [
                 'tickets_worked' => $lifeTicketsWorked,
@@ -273,5 +226,8 @@ try {
         ],
     ]);
 } catch (Throwable $e) {
+    /* logged and answered as a failure - it was swallowed with HTTP 200, the first ladder's catch {} habit */
+    error_log('[WCC companion achievements] ' . $e->getMessage());
+    http_response_code(500);
     echo json_encode(['status' => 'error', 'message' => 'Database error']);
 }

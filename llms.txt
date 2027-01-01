@@ -1,0 +1,19 @@
+# Workshop Control Center (WCC)
+
+> A maintenance system running on this plant's own server: tickets, work orders, preventive maintenance, machines,
+> toolings, spare parts, purchasing, production reporting, process checklists and people's skills.
+
+Everything here needs an account. Without one you only see the sign-in page.
+
+## For a program or an agent
+
+- Ask an administrator for an agent account and an API key (People & Competence, Agent access). Each account does only
+  what its permissions allow.
+- Send the key with every request: `X-API-Key: <key>`. Never put it in an address.
+- `GET /api/v1/` lists the resources. `GET /api/v1/me` shows who you are and what you may do.
+- `GET /api/ppr/v1/openapi.json` and `GET /api/ppcl/v1/openapi.json` describe production reporting and process checklists.
+- With the key, a page also answers as Markdown: add `?format=markdown`, or send `Accept: text/markdown`.
+
+## For an agent that works on the code
+
+Read `AGENTS.md` in the program folder on the server. The web server does not serve it.

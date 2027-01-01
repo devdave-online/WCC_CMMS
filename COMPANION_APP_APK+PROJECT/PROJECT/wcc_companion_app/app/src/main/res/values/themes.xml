@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
 
-    <style name="Theme.Wcc_companion_app" parent="android:Theme.Material.Light.NoActionBar" />
+    <!-- CA-27 "Brand intro": the starting window is the app's navy, so a cold start never flashes
+         white; the app's first frame hands over to the live orb on the same navy (BrandIntro). -->
+    <style name="Theme.Wcc_companion_app" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/wcc_splash</item>
+    </style>
 </resources>

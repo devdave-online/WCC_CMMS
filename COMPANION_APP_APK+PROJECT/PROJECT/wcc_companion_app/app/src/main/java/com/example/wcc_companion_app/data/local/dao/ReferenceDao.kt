@@ -15,6 +15,10 @@ interface EquipmentDao {
     @Query("SELECT * FROM local_equipment ORDER BY equipName ASC")
     fun observeAll(): Flow<List<LocalEquipmentEntity>>
 
+    /** CA-79: one stored machine, for its name offline. */
+    @Query("SELECT * FROM local_equipment WHERE equipId = :id LIMIT 1")
+    suspend fun getById(id: Int): LocalEquipmentEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(rows: List<LocalEquipmentEntity>)
 
@@ -86,6 +90,9 @@ interface PartDao {
 interface ToolingDao {
     @Query("SELECT * FROM local_tooling ORDER BY toolingName ASC")
     fun observeAll(): Flow<List<LocalToolingEntity>>
+
+    @Query("SELECT COUNT(*) FROM local_tooling")
+    suspend fun count(): Int
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(rows: List<LocalToolingEntity>)

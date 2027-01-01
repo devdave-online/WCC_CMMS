@@ -1,5 +1,7 @@
 package com.example.wcc_companion_app.ui.profile
 
+import com.example.wcc_companion_app.R
+import com.example.wcc_companion_app.ui.modules.ModuleText
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.wcc_companion_app.data.remote.WccApiService
@@ -43,6 +45,23 @@ class ProfileViewModel @Inject constructor(
     private val _biometricLockEnabled =
         MutableStateFlow(authRepository.isBiometricLockEnabled())
     val biometricLockEnabled: StateFlow<Boolean> = _biometricLockEnabled.asStateFlow()
+
+    /** Module sounds (on by default) and which edge the module switcher's circle sits on. */
+    private val _soundEnabled = MutableStateFlow(authRepository.isSoundEnabled())
+    val soundEnabled: StateFlow<Boolean> = _soundEnabled.asStateFlow()
+
+    private val _knobOnLeft = MutableStateFlow(authRepository.isKnobOnLeft())
+    val knobOnLeft: StateFlow<Boolean> = _knobOnLeft.asStateFlow()
+
+    fun setSoundEnabled(enabled: Boolean) {
+        authRepository.setSoundEnabled(enabled)
+        _soundEnabled.value = enabled
+    }
+
+    fun setKnobOnLeft(left: Boolean) {
+        authRepository.setKnobOnLeft(left)
+        _knobOnLeft.value = left
+    }
 
     init {
         // Offline identity fallback for My Shift before /me returns.
@@ -88,20 +107,21 @@ class ProfileViewModel @Inject constructor(
                     if (!serverData.isNullOrEmpty()) {
                         _userProfile.value = serverData
                         cacheIdentity(serverData)
+                        authRepository.setGrantedPermissions(com.example.wcc_companion_app.data.repository.AccountRights.fromMe(serverData))   // CA-31
                         @Suppress("UNCHECKED_CAST")
                         val wos = serverData["active_work_orders"]
                         _activeWorkOrders.value = if (wos is List<*>) {
                             wos.filterIsInstance<Map<String, Any>>()
                         } else emptyList()
                     } else {
-                        _loadError.value = "Profile returned no data."
+                        _loadError.value = ModuleText.s(R.string.ui_profile_err_no_data)
                     }
                 } else {
-                    _loadError.value = "Could not load profile (HTTP ${response.code()})."
+                    _loadError.value = ModuleText.s(R.string.ui_profile_err_http, response.code().toString())
                 }
             } catch (e: Exception) {
                 if (_userProfile.value == null) {
-                    _loadError.value = "Offline — profile unavailable."
+                    _loadError.value = ModuleText.s(R.string.ui_profile_err_offline)
                 }
             }
 
@@ -112,12 +132,12 @@ class ProfileViewModel @Inject constructor(
                     _achievements.value = body.data
                 } else {
                     _achievements.value = null
-                    _achievementsError.value = body?.message ?: "Achievements unavailable."
+                    _achievementsError.value = body?.message ?: ModuleText.s(R.string.ui_profile_err_ach)
                 }
             } catch (e: Exception) {
                 // Malformed JSON / Gson cast must never crash profile open.
                 _achievements.value = null
-                _achievementsError.value = "Offline — achievements unavailable."
+                _achievementsError.value = ModuleText.s(R.string.ui_profile_err_ach_offline)
             } finally {
                 _isLoading.value = false
             }

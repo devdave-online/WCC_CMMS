@@ -1,0 +1,53 @@
+/* PPCL configuration editor and templates (_ppcl/configuration.php, _ppcl/templates.php, _ppcl/param_editor.php).
+   Built on css/pcm.css; colours only from the CSS tokens, logical properties for right-to-left languages. */
+
+.ppcl-crumbs { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; font-size: 0.88em; color: var(--text-muted); margin-block-end: var(--space-2); }
+.ppcl-crumbs a { color: var(--text-accent); text-decoration: none; }
+.ppcl-crumbs a:hover, .ppcl-crumbs a:focus-visible { text-decoration: underline; }
+.ppcl-meta { display: flex; flex-wrap: wrap; gap: 6px; margin-block-start: var(--space-3) !important; }
+.ppcl-desc { white-space: normal; overflow-wrap: anywhere; }
+
+/* one parameter set */
+.ppcl-set-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: var(--space-3); margin-block-end: var(--space-4); }
+.ppcl-set-head h2 { margin: 0; }
+.ppcl-set-no { color: var(--text-muted); unicode-bidi: plaintext; }
+.ppcl-set-name { overflow-wrap: anywhere; }
+.ppcl-sets-intro { padding-block: var(--space-4); }
+.ppcl-sets-intro h2 { margin-block-end: var(--space-2); }
+.ppcl-sets-intro p { margin: 0; }
+.ppcl-params td { vertical-align: top; }
+.ppcl-param-label { overflow-wrap: anywhere; }
+.ppcl-code { font-size: 0.8em; color: var(--text-muted); unicode-bidi: plaintext; overflow-wrap: anywhere; }
+.ppcl-params .pcm-row-actions, .ppcl-set-head .pcm-row-actions { justify-content: flex-end; }
+
+/* the inline forms that open inside a set (rename, add / edit parameter) */
+.ppcl-subform { border: 1px solid var(--panel-border); border-radius: var(--radius-md); padding: var(--space-4) var(--space-5);
+    margin-block-end: var(--space-5); background: var(--input-bg); }
+.ppcl-subform-title { margin: 0; font-size: 1em; color: var(--text-accent); }
+.ppcl-checks { display: flex; flex-direction: column; gap: var(--space-2); justify-content: center; }
+.pcm-wrap .ppcl-subform [hidden], .ppcl-config [hidden] { display: none !important; }
+
+/* lines, limits, schedule */
+.ppcl-checklist { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: var(--space-2) var(--space-4); margin-block-end: var(--space-4); }
+.ppcl-checklist .check { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--text-primary); }
+.ppcl-line-list { margin: 0; padding-inline-start: 1.2em; }
+.ppcl-num-input { inline-size: 100%; max-inline-size: 9em; padding: 6px 8px; border-radius: 6px; background: var(--input-bg);
+    border: 1px solid var(--input-border); color: var(--text-primary); font: inherit; unicode-bidi: plaintext; }
+.ppcl-limits td { vertical-align: middle; }
+.ppcl-days { border: 1px solid var(--panel-border); border-radius: var(--radius-sm); padding: var(--space-3) var(--space-4);
+    display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-5); margin: 0; }
+.ppcl-days legend { padding-inline: 4px; font-size: 0.88em; color: var(--text-secondary); }
+.ppcl-days .check { color: var(--text-primary); }
+.ppcl-pick { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
+.ppcl-inline-label { display: flex; align-items: center; gap: 8px; font-size: 0.9em; color: var(--text-secondary); flex-wrap: wrap; }
+.ppcl-inline-label select { max-inline-size: 100%; }
+
+@media (max-width: 768px) {
+    .ppcl-set-head .pcm-row-actions { justify-content: flex-start; }
+    .ppcl-subform { padding: var(--space-3); }
+    .ppcl-num-input { max-inline-size: none; }
+}
+
+/* a tick with its explanation under it (OP-12: a set's "must sign", "sign off the record") */
+.ppcl-config .pcm-form .check { flex-wrap: wrap; }
+.ppcl-config .pcm-form .check .hint { flex-basis: 100%; padding-inline-start: 26px; }

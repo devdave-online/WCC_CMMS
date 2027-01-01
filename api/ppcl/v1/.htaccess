@@ -1,0 +1,21 @@
+RewriteEngine On
+
+# OB1.5.0 (A21): enabling the rewrite engine here drops the parent .htaccess rules,
+# including the root HTTPS redirect - so this REST surface was answering plain-HTTP
+# requests in the clear. It is the surface API keys and the companion app use, so a
+# bearer token could travel unencrypted. Redirect first, then route.
+RewriteCond %{HTTPS} off
+RewriteRule ^(.*)$ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
+
+RewriteBase /api/ppcl/v1/
+
+# Pass Authorization into PHP environment
+RewriteCond %{HTTP:Authorization} .
+RewriteRule ^ - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+
+# Serve real files (openapi.json) directly
+RewriteCond %{REQUEST_FILENAME} -f
+RewriteRule ^ - [L]
+
+# Route everything else to index.php with PATH_INFO
+RewriteRule ^(.*)$ index.php/$1 [L,QSA]

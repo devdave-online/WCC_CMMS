@@ -13,6 +13,11 @@ header('Content-Type: application/json');
 
 require_once __DIR__ . '/../../inc/api_guard.php';
 api_guard_login();
+/* OB1.5.0: was login-only while the REST equivalent (api/v1/toolings) requires
+   view_toolings. Currently returns an empty set only because the toolings table is
+   empty - the gap is latent, not harmless. Companion app note in
+   docs/COMPANION_APP_CHANGES.md. */
+api_guard_perm('view_toolings');
 
 require_once __DIR__ . '/../../inc/db.php';
 $pdo = get_wcc_db_connection();

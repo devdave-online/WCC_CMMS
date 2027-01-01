@@ -1,0 +1,82 @@
+/* Plant map (OP-113), _eam/plant_map.php. Built on the tokens of css/global.css, both themes; the print block at the end
+   prints the branches that are open, black on white. */
+.pmap .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.pmap-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: var(--space-3) var(--space-5); margin-bottom: var(--space-5); }
+.pmap-top > div { flex: 1 1 320px; }
+.pmap-top h1 { margin: 0; font-size: var(--fs-2xl); font-weight: 600; color: var(--text-accent); }
+.pmap-top p { margin: 6px 0 0; color: var(--text-secondary); max-width: 70ch; }
+.pmap-links, .pmap-bar, .pmap-marks { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.pmap-links a { text-decoration: none; }
+.pmap-bar input { flex: 1 1 260px; min-width: 0; max-width: 460px; padding: 9px 14px; border-radius: var(--radius-full); font: inherit;
+    background: var(--input-bg); border: 1px solid var(--input-border); color: var(--input-text); }
+.pmap-marks { margin-top: var(--space-3); color: var(--text-secondary); font-size: var(--fs-sm); }
+.pmap-status { margin: var(--space-4) 0 0; color: var(--text-secondary); font-size: var(--fs-sm); }
+.pmap-status .is-err { color: var(--danger); }
+.pmap-keys { margin: 2px 0 var(--space-3); color: var(--text-muted); font-size: var(--fs-xs); }
+
+/* the three marks: always a word, the colour comes second */
+.pmap-chip, .pmap-mark { display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px; border-radius: var(--radius-full); border: 1px solid;
+    font-family: inherit; font-size: var(--fs-xs); font-weight: 600; line-height: 1.5; white-space: nowrap; }
+.pmap-mark { cursor: pointer; min-height: 32px; padding: 4px 12px; font-size: var(--fs-sm); }
+.pmap-mark[aria-pressed="true"] { outline: 2px solid currentColor; outline-offset: 1px; }
+.pmap .is-open { background: var(--status-open-bg); color: var(--status-open-text); border-color: var(--status-open-border); }
+.pmap .is-hold { background: var(--status-pending-bg); color: var(--status-pending-text); border-color: var(--status-pending-border); }
+.pmap .is-off { background: var(--surface-2); color: var(--text-secondary); border-color: var(--border-strong); border-style: dashed; }
+
+.pmap-tree, .pmap-tree ul { list-style: none; margin: 0; padding: 0; }
+.pmap-tree ul { margin-inline-start: 17px; border-inline-start: 1px solid var(--border-strong); padding-inline-start: 10px; }
+.pmap-tree ul[hidden] { display: none; }
+.pmap-b.is-ws, .pmap-b.is-nows { margin-bottom: var(--space-2); }
+.pmap-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; width: 100%; min-height: 40px; padding: 7px 12px; text-align: start; cursor: pointer;
+    font: inherit; color: var(--text-primary); background: transparent; border: 1px solid transparent; border-radius: var(--radius-sm); }
+.pmap-tree > .pmap-b > .pmap-head { background: var(--surface-1); border-color: var(--panel-border); border-radius: var(--radius-md); min-height: 48px; font-size: 1.05em; }
+.pmap-head:hover, .pmap-m a:hover { background: var(--btn-hover-bg); }
+.pmap-head:focus-visible, .pmap-m a:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.pmap-caret { flex: none; width: 8px; height: 8px; border: solid var(--text-muted); border-width: 0 2px 2px 0; transform: rotate(-45deg); transition: transform var(--transition-fast); }
+[dir="rtl"] .pmap-caret { transform: rotate(135deg); }
+.pmap-head[aria-expanded="true"] .pmap-caret { transform: rotate(45deg); }
+.pmap-head .pmap-name { font-weight: 600; }
+.is-noline > .pmap-head .pmap-name, .is-nows > .pmap-head .pmap-name { font-style: italic; }
+.pmap-name { overflow-wrap: anywhere; min-width: 0; justify-self: start; }
+.pmap-sub, .pmap-n, .pmap-type, .pmap-code { color: var(--text-muted); font-size: var(--fs-sm); }
+.pmap-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.pmap-head .pmap-chips { margin-inline-start: auto; justify-content: flex-end; }
+
+.pmap-m { content-visibility: auto; contain-intrinsic-size: auto 38px; }
+.pmap-m a { display: grid; grid-template-columns: minmax(180px, 2fr) minmax(110px, 1fr) minmax(120px, 1.4fr) minmax(0, 2fr); align-items: center; gap: 2px 12px; min-height: 38px;
+    padding: 4px 12px; color: var(--text-primary); text-decoration: none; border-radius: var(--radius-sm); }
+.pmap-code { font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; overflow-wrap: anywhere; }
+.pmap-m .pmap-chips { justify-content: flex-end; }
+.pmap-empty { padding: 8px 12px; color: var(--text-muted); font-style: italic; }
+.is-hit > .pmap-head .pmap-name, .is-hit > a .pmap-name { background: var(--warning-bg); box-shadow: 0 0 0 3px var(--warning-bg); border-radius: 3px; text-decoration: underline; text-underline-offset: 3px; }
+
+@media screen and (max-width: 768px) {
+    .pmap-keys { display: none; }
+    .pmap-bar input { flex-basis: 100%; max-width: none; }
+    .pmap-mark { min-height: 40px; }
+    .pmap-tree ul { margin-inline-start: 8px; padding-inline-start: 6px; }
+    .pmap-head .pmap-chips { flex-basis: 100%; margin-inline-start: 18px; justify-content: flex-start; }
+    .pmap-m { contain-intrinsic-size: auto 60px; }
+    .pmap-m a { display: flex; flex-wrap: wrap; min-height: 44px; }
+    .pmap-m .pmap-name { flex-basis: 100%; }
+}
+@media (prefers-reduced-motion: reduce) { .pmap-caret { transition: none; } }
+
+@media print {
+    .wcc-sidebar, #mobileNavToggle, .sidebar-backdrop, #globalScrollTopBtn, .pmap-links, .pmap-bar, .pmap-marks, .pmap-keys, .pmap-top p { display: none !important; }
+    html, body { background: #fff !important; }
+    body { margin: 0 !important; padding: 0 !important; font-size: 9.5pt; }
+    .dashboard-container.pmap { max-width: none; margin: 0; padding: 0 !important; border: 0 !important; overflow: visible !important; }
+    .pmap, .pmap * { color: #000 !important; }
+    .pmap-top { margin-bottom: 4px; }
+    .pmap-head, .pmap-m a { background: none !important; }
+    .pmap-tree ul { border-color: #999; }
+    .pmap-tree > .pmap-b > .pmap-head { background: #eee !important; border-color: #999; }
+    .pmap-head { min-height: 0 !important; padding: 3px 8px; break-inside: avoid; break-after: avoid; }
+    .pmap-caret { border-color: #000; }
+    .pmap-m { content-visibility: visible; break-inside: avoid; border-bottom: 1px solid #ddd; }
+    .pmap-m a { display: grid; grid-template-columns: 2fr 1fr 1.4fr 1.6fr; min-height: 0; padding: 2px 8px; }
+    .pmap-chip { background: #fff !important; border-color: #000 !important; padding: 0 6px; }
+    .pmap-chip.is-off { border-style: dashed !important; }
+    .is-hit .pmap-name { background: none !important; box-shadow: none !important; }
+}

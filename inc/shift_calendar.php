@@ -9,6 +9,8 @@ class ShiftCalendar {
     private string $shiftEnd;
     private array  $workingDays;
     private array  $holidays;
+    /** What a date is: its shift's start and end, whether it is worked, and the next day's shift start. Filled as dates are asked for. */
+    private array  $days = [];
 
     public function __construct(string $shiftStart, string $shiftEnd, array $workingDays, array $holidays = []) {
         $this->shiftStart  = $shiftStart;
@@ -29,12 +31,10 @@ class ShiftCalendar {
         $current = $startStamp;
 
         while ($current < $endStamp) {
-            $dayOfWeek   = (int)date('N', $current);
             $currentDate = date('Y-m-d', $current);
-            $shiftStart  = strtotime($currentDate . ' ' . $this->shiftStart);
-            $shiftEnd    = strtotime($currentDate . ' ' . $this->shiftEnd);
+            [$shiftStart, $shiftEnd, $worked, $nextStart] = $this->days[$currentDate] ??= $this->day($currentDate, $current);
 
-            if (in_array($dayOfWeek, $this->workingDays) && !in_array($currentDate, $this->holidays)) {
+            if ($worked) {
                 // Clamp current to shift start if before it
                 $effectiveStart = max($current, $shiftStart);
 
@@ -45,13 +45,20 @@ class ShiftCalendar {
                     }
                 }
                 // Advance to next day's shift start
-                $current = strtotime('+1 day', $shiftStart);
+                $current = $nextStart;
             } else {
                 // Skip to next day's shift start
-                $current = strtotime('+1 day', $shiftStart);
+                $current = $nextStart;
             }
         }
         return $minutes;
+    }
+
+    /** @return array{0:int,1:int,2:bool,3:int} */
+    private function day(string $date, int $stamp): array {
+        $start = (int)strtotime($date . ' ' . $this->shiftStart);
+        return [$start, (int)strtotime($date . ' ' . $this->shiftEnd),
+            in_array((int)date('N', $stamp), $this->workingDays) && !in_array($date, $this->holidays), (int)strtotime('+1 day', $start)];
     }
 
     /**
@@ -91,6 +98,21 @@ class ShiftCalendar {
             $d = strtotime('+1 day', $d);
         }
         return (int)$minutes;
+    }
+
+    /**
+     * OP-98 B: the working days of a date range that count for scheduled time: a working weekday, not a plant holiday,
+     * and already begun at $now - a day still to come has run nothing yet.
+     */
+    public function countWorkingDays(string $startDate, string $endDate, ?int $now = null): int {
+        $last = min((int)strtotime($endDate), (int)strtotime(date('Y-m-d', $now ?? time())));
+        $n = 0;
+        for ($d = (int)strtotime($startDate); $d > 0 && $d <= $last; $d = (int)strtotime('+1 day', $d)) {
+            if (in_array((int)date('N', $d), $this->workingDays) && !in_array(date('Y-m-d', $d), $this->holidays)) {
+                $n++;
+            }
+        }
+        return $n;
     }
 
     /**

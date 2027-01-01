@@ -1,0 +1,16 @@
+# People & Competence evidence (certificates, licences, training records): NOTHING here is served.
+#
+# A file is read only through /_pcm/evidence.php, which decides whose record it is and who may see it.
+# Deny-all, not an allow-list of extensions: there is no file type in this directory a browser should
+# fetch directly. inc/pcm_credentials.php refuses to store anything while this file is missing.
+Require all denied
+Options -ExecCGI -Indexes
+<IfModule mod_php.c>
+    php_flag engine off
+</IfModule>
+<IfModule mod_php7.c>
+    php_flag engine off
+</IfModule>
+<IfModule mod_php8.c>
+    php_flag engine off
+</IfModule>

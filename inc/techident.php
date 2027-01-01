@@ -9,7 +9,7 @@
  *     add_comment) stored $_SESSION['username']   e.g. "j.okafor"
  *   - imported and seeded history stored the person's display name  e.g. "Jide Okafor"
  *
- * That split silently broke the gamified proficiencies: my_profile.php looked rows
+ * That split silently broke per-person history lookups: my_profile.php looked rows
  * up by username (so a technician saw their own stats), while _mgmt/users.php looked
  * them up by full name (so the Users Directory showed 0 for everyone). Whichever
  * single key you pick, half the existing rows stop matching.
@@ -28,8 +28,8 @@
  */
 function wcc_tech_name(): string
 {
-    $full = trim((string)($_SESSION['full_name'] ?? ''));
-    if ($full !== '') return $full;
+    $badge = trim((string)($_SESSION['badge_number'] ?? ''));
+    if ($badge !== '') return $badge;
 
     $uid = (int)($_SESSION['user_id'] ?? 0);
     if ($uid > 0) {
@@ -37,19 +37,30 @@ function wcc_tech_name(): string
         if (!array_key_exists($uid, $resolved)) {
             $resolved[$uid] = null;
             try {
-                $st = get_wcc_db_connection()->prepare("SELECT full_name FROM users WHERE user_id = ?");
+                $st = get_wcc_db_connection()->prepare("SELECT badge_number FROM users WHERE user_id = ?");
                 $st->execute([$uid]);
-                $name = trim((string)$st->fetchColumn());
-                if ($name !== '') $resolved[$uid] = $name;
+                $badge = trim((string)$st->fetchColumn());
+                if ($badge !== '') $resolved[$uid] = $badge;
             } catch (Throwable $e) { /* fall through to username */ }
         }
         if ($resolved[$uid] !== null) {
-            $_SESSION['full_name'] = $resolved[$uid];   // reuse for the rest of the request
+            $_SESSION['badge_number'] = $resolved[$uid];   // reuse for the rest of the request
             return $resolved[$uid];
         }
     }
 
     return (string)($_SESSION['username'] ?? 'Unknown User');
+}
+
+/**
+ * The account an intervention record belongs to: the session's user, the same person wcc_tech_name()
+ * stamps. Stored as ticket_actions.tech_user_id so experience follows the person, not a spelling of
+ * their name (the first proficiency ladder lost every badge-stamped row that way). Null outside a session.
+ */
+function wcc_tech_user_id(): ?int
+{
+    $uid = (int)($_SESSION['user_id'] ?? 0);
+    return $uid > 0 ? $uid : null;
 }
 
 /**
@@ -74,3 +85,24 @@ function wcc_tech_alias_placeholders(array $aliases): string
 {
     return implode(',', array_fill(0, count($aliases), '?'));
 }
+
+/** Resolves a badge number or username to the user's full name, falling back to the original value if not found. */
+function wcc_resolve_badge_to_name(string $ident): string
+{
+    if (trim($ident) === '') return $ident;
+    static $cache = [];
+    if (array_key_exists($ident, $cache)) return $cache[$ident];
+
+    try {
+        require_once __DIR__ . '/db.php';
+        $pdo = get_wcc_db_connection();
+        $st = $pdo->prepare("SELECT full_name FROM users WHERE badge_number = ? OR username = ? LIMIT 1");
+        $st->execute([$ident, $ident]);
+        $name = $st->fetchColumn();
+        $cache[$ident] = $name ?: $ident;
+        return $cache[$ident];
+    } catch (Throwable $e) {
+        return $ident;
+    }
+}
+

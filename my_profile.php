@@ -1,4 +1,6 @@
 <?php
+
+require_once __DIR__ . '/inc/csp.php';   /* WCC_CN - the nonce this file's markup carries */
 include 'auth.php';
 // RBAC EXCEPTION: No require_perm() here.
 // Per requirements, my_profile.php (and change_password.php) must be accessible to EVERY logged-in user
@@ -8,9 +10,9 @@ include 'auth.php';
 // Enterprise centralized DB connection (highest quality)
 require_once __DIR__ . '/inc/db.php';
 require_once __DIR__ . '/inc/techident.php';
-require_once __DIR__ . '/inc/gamification.php';
 require_once __DIR__ . '/inc/i18n.php';
 require_once __DIR__ . '/inc/demo_mode.php';
+require_once __DIR__ . '/inc/csrf.php';
 $pdo = get_wcc_db_connection();
 
 // Public demo only: the showcase accounts are shared, and their credentials are
@@ -22,6 +24,10 @@ $pdo = get_wcc_db_connection();
 wcc_demo_guard_post([
     'change_password' => 'Changing the demo account password',
     'save_profile'    => 'Editing the demo account profile',
+    'pair_device'     => 'Pairing a phone to the demo account',
+    'revoke_device'   => 'Revoking a paired phone',
+    'pto_request'     => 'Requesting time off',
+    'pto_withdraw'    => 'Withdrawing a time-off request',
 ]);
 
 $uid  = (int)$_SESSION['user_id'];
@@ -29,6 +35,57 @@ $msg  = '';
 $msg_type = 'success';
 
 try {
+
+    if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+        wcc_csrf_require();
+    }
+
+    // --- Handle: time off (DR-07 A14, David 2026-10-28) - the person's own requests, through inc/pto_requests.php ---
+    if ($_SERVER['REQUEST_METHOD'] === 'POST' && in_array($_POST['action'] ?? '', ['pto_request', 'pto_withdraw'], true)) {
+        require_once __DIR__ . '/inc/pto_requests.php';
+        if ($_POST['action'] === 'pto_request') {
+            $r = wcc_pto_request_submit($pdo, $uid, $_POST);
+            $_SESSION['wcc_pto_flash'] = $r['ok']
+                ? ['ok' => true, 'msg' => ($r['days'] > 0 ? __n('profile.pto.sent', $r['days'], ['days' => wcc_pto_days_text($r['days'])]) : __('profile.pto.sent_none'))
+                    . ' ' . __((int)($r['told'] ?? 0) > 0 ? 'profile.pto.told' : 'profile.pto.told_nobody')]
+                : ['ok' => false, 'msg' => wcc_pto_error_text($r['error']),
+                   'form' => array_intersect_key($_POST, array_flip(['start_date', 'end_date', 'day_part', 'note']))];
+        } else {
+            $r = wcc_pto_request_withdraw($pdo, $uid, (int)($_POST['request_id'] ?? 0));
+            $_SESSION['wcc_pto_flash'] = $r['ok']
+                ? ['ok' => true, 'msg' => $r['days_back'] > 0 ? __n('profile.pto.withdrawn_back', $r['days_back'], ['days' => wcc_pto_days_text($r['days_back'])]) : __('profile.pto.withdrawn')]
+                : ['ok' => false, 'msg' => wcc_pto_error_text($r['error'])];
+        }
+        header('Location: /my_profile.php#time-off', true, 303);
+        exit;
+    }
+
+    // --- Handle: pair / revoke a companion-app device (inc/devices.php, migration 0057) ---
+    /* Pairing happens here, inside a full sign-in (password and, when switched on, the picture passcode),
+       which is why the token counts as the second factor when the phone presents it later. */
+    if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'pair_device') {
+        require_once __DIR__ . '/inc/devices.php';
+        $label = trim((string)($_POST['device_label'] ?? ''));
+        $res = wcc_device_pair($pdo, $uid, $label);
+        if ($res['ok']) {
+            /* shown ONCE, on the page this redirect lands on; only its hash is stored */
+            $_SESSION['wcc_device_flash'] = ['token' => $res['token'], 'label' => $label];
+            header('Location: /my_profile.php#devices');
+            exit;
+        }
+        $msg = match ($res['error']) {
+            'label' => __('profile.devices.err_label'),
+            'limit' => __('profile.devices.err_limit'),
+            default => __('profile.devices.err_db'),
+        };
+        $msg_type = 'error';
+    }
+    if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'revoke_device') {
+        require_once __DIR__ . '/inc/devices.php';
+        $ok = wcc_device_revoke($pdo, $uid, (int)($_POST['device_id'] ?? 0), $uid, 'Revoked by its owner');
+        $msg = $ok ? __('profile.devices.revoked') : __('profile.devices.err_revoke');
+        $msg_type = $ok ? 'success' : 'error';
+    }
 
     // --- Handle: Save UI language (profile only) ---
     if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'save_locale') {
@@ -40,12 +97,18 @@ try {
 
     // --- Handle: Save personal session timeout ---
     if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'save_timeout') {
-        $mins = isset($_POST['personal_timeout']) && $_POST['personal_timeout'] !== ''
-            ? max(1, min(1440, (int)$_POST['personal_timeout']))
-            : null;
-        $pdo->prepare("UPDATE users SET session_timeout_mins = ? WHERE user_id = ?")->execute([$mins, $uid]);
-        $_SESSION['personal_timeout'] = $mins;
-        $msg = $mins ? __('profile.timeout_set', ['mins' => $mins]) : __('profile.timeout_global');
+        if (!can('personal_session_timeout')) {
+            $msg = __('profile.timeout_locked_help');
+            $msg_type = 'error';
+        } else {
+            $mins = isset($_POST['personal_timeout']) && $_POST['personal_timeout'] !== ''
+                ? max(1, min(1440, (int)$_POST['personal_timeout']))
+                : null;
+            $pdo->prepare("UPDATE users SET session_timeout_mins = ? WHERE user_id = ?")->execute([$mins, $uid]);
+            $_SESSION['personal_timeout'] = $mins;
+            $msg = $mins ? __('profile.timeout_set', ['mins' => $mins]) : __('profile.timeout_global');
+            $GLOBALS['wcc_sync_session_timer'] = true;
+        }
     }
 
     // --- Handle: Update own basic profile (self-service, like industry leaders) ---
@@ -54,6 +117,9 @@ try {
         $email = trim($_POST['email'] ?? '');
         $phone = trim($_POST['phone'] ?? '');
         $department = trim($_POST['department'] ?? '');
+        /* not the badge number (2026-10-28): it is the identity stamped on every intervention and comment and a way to
+           sign in, so a person who set their own to someone else's badge or username wrote work in that person's name
+           and could lock them out of signing in. An administrator sets it on the People page. */
 
         if ($email && !filter_var($email, FILTER_VALIDATE_EMAIL)) {
             $msg = __('profile.invalid_email');
@@ -72,11 +138,10 @@ try {
         $new_pw   = $_POST['new_password'] ?? '';
         $confirm  = $_POST['confirm_password'] ?? '';
 
-        $row = $pdo->prepare("SELECT password_hash FROM users WHERE user_id = ?");
-        $row->execute([$uid]);
-        $hash = $row->fetchColumn();
-
-        if (!$hash || !is_string($hash) || !password_verify($current, $hash)) {
+        /* throttled (inc/signin.php): a stolen session must not be able to guess the password that
+           changing it requires - this check had no limit until 2026-10-12 */
+        require_once __DIR__ . '/inc/signin.php';
+        if (!wcc_signin_reauth($pdo, (int)$uid, (string)$current)) {
             $msg = __('profile.password_incorrect'); $msg_type = 'error';
         } elseif (strlen($new_pw) < 6) {
             $msg = __('profile.password_short'); $msg_type = 'error';
@@ -116,7 +181,9 @@ try {
     $currentLocale = wcc_locale();
 
     // Fetch global default timeout for display
-    $global_timeout = $pdo->query("SELECT setting_value FROM app_settings WHERE setting_key = 'session_lockout_time'")->fetchColumn() ?: 360;
+    $global_timeout = wcc_global_lockout_minutes($pdo);
+    $can_personal_timeout = can('personal_session_timeout');
+    $resolved_timeout = wcc_resolve_session_minutes($pdo, $me['session_timeout_mins'] ?? null, $_SESSION['permissions'] ?? []);
 
     // --- Personal Stats ---
     $username = $me['username'];
@@ -131,14 +198,15 @@ try {
     // Total Interventions & Avg Wrench Time
     $statStmt = $pdo->prepare("
         SELECT COUNT(*) as total_interventions,
-               AVG(TIMESTAMPDIFF(MINUTE, action_start, action_end)) as avg_wrench_time
+               AVG(CASE WHEN action_end > action_start THEN TIMESTAMPDIFF(MINUTE, action_start, action_end) ELSE NULL END) as avg_wrench_time
         FROM ticket_actions
-        WHERE tech_name IN ($aliasPh) AND action_start IS NOT NULL AND action_end IS NOT NULL
+        WHERE tech_name IN ($aliasPh)
+          AND (fault_type IS NULL OR fault_type <> 'COMPANION_DEMO_SEED')
     ");
     $statStmt->execute($myAliases);
     $myStats = $statStmt->fetch(PDO::FETCH_ASSOC);
     $total_interventions = $myStats['total_interventions'] ?? 0;
-    $avg_wrench_time = $myStats['avg_wrench_time'] ? round($myStats['avg_wrench_time']) : 0;
+    $avg_wrench_time = $myStats['avg_wrench_time'] ? round((float)$myStats['avg_wrench_time']) : 0;
 
     // Tickets Reported
     $stmt = $pdo->prepare("SELECT COUNT(*) FROM active_tickets WHERE announced_by IN ($aliasPh)");
@@ -172,52 +240,31 @@ try {
     $stmt->execute($myAliases);
     $myRecentActivity = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
-    // Calculate Gamified Proficiencies (for me only) based on Equipment Category
-    $gamifiedStats = [];
-    $gStmt = $pdo->prepare("
-        SELECT e.category, SUM(TIMESTAMPDIFF(MINUTE, ta.action_start, ta.action_end))/60 as total_hours
-        FROM ticket_actions ta
-        JOIN active_tickets at ON at.ticket_id = ta.ticket_id
-        JOIN equipment e ON e.equip_id = at.equip_id
-        WHERE ta.tech_name IN ($aliasPh) AND ta.action_start IS NOT NULL AND ta.action_end IS NOT NULL AND e.category IS NOT NULL AND e.category != ''
-        GROUP BY e.category
-    ");
-    $gStmt->execute($myAliases);
-    foreach($gStmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
-        $gamifiedStats[$r['category']] = (float)$r['total_hours'];
-    }
+    // --- PTO Ledger Data ---
+    require_once __DIR__ . '/inc/schedule_lib.php';
+    $currentYear = (int)date('Y');
+    $ptoSnap = wcc_pto_snapshot($pdo, (int)$uid, $currentYear);
+    $myPto = ['balance' => $ptoSnap['balance'], 'replenish_rate' => $ptoSnap['replenish_rate']];
+    $myPtoBooked = $ptoSnap['booked'];
+    $myPtoLogs = $ptoSnap['logs'];
+    require_once __DIR__ . '/inc/pto_monthly.php';
+    $ptoHint = wcc_pto_monthly_hint($pdo);   /* OP-110: when the next monthly days come */
+    /* DR-07 A14: the person's own time-off requests, and the result of their last action (shown once) */
+    require_once __DIR__ . '/inc/pto_requests.php';
+    $myPtoRequests = wcc_pto_requests_of($pdo, (int)$uid, 20);
+    $ptoFlash = is_array($_SESSION['wcc_pto_flash'] ?? null) ? $_SESSION['wcc_pto_flash'] : null;
+    unset($_SESSION['wcc_pto_flash']);
+    $ptoToday = (string)$pdo->query('SELECT CURDATE()')->fetchColumn();
 
-    // The Skill Configurator gives every equipment category a proficiency NAME and an
-    // ICON, and the Users Directory renders both. This page was showing the bare
-    // category ("Assembly") with no icon, so the same proficiency looked like two
-    // different things depending which screen you were on.
-    //
-    // The configurator is also the allow-list: an unmapped category earns nothing, so
-    // showing unmapped categories here would contradict the rule stated in the
-    // configurator itself.
-    $skillAutoConfigs = [];
-    try {
-        foreach ($pdo->query("SELECT equipment_category, skill_name, icon FROM skill_automation_config
-                              ORDER BY equipment_category ASC")->fetchAll(PDO::FETCH_ASSOC) as $sc) {
-            $skillAutoConfigs[$sc['equipment_category']] = $sc;
-        }
-    } catch (Exception $e) { /* table may not exist on an old install */ }
-
-    // Manual Skills (id + name — feeds both the badge chips and the editor card)
-    $mStmt = $pdo->prepare("SELECT id, skill_name FROM user_skills WHERE user_id = ? ORDER BY skill_name ASC");
-    $mStmt->execute([$uid]);
-    $mySkills = $mStmt->fetchAll(PDO::FETCH_ASSOC);
-    $user_man_skills = array_column($mySkills, 'skill_name');
-
-} catch (PDOException $e) { wcc_user_error("Profile load failed.", $e->getMessage()); }
+} catch (PDOException $e) { wcc_user_error(__('error.load.profile'), $e->getMessage()); }
 
 require_once __DIR__ . '/rbac.php';
 $role_name = get_role_name((int)$me['role_level']);
 
-$page_title = __('profile.title');
+$page_title = __('nav.my_profile');
 require_once __DIR__ . '/inc/head.php';
 ?>
-<style>
+<style nonce="<?= WCC_CN ?>">
     .profile-grid {
         display: grid;
         grid-template-columns: 320px 1fr;
@@ -226,6 +273,20 @@ require_once __DIR__ . '/inc/head.php';
         align-items: start;
     }
     @media (max-width: 900px) { .profile-grid { grid-template-columns: 1fr; } }
+
+    /* DR-07 A14: requesting time off */
+    .pto-head { margin-top: var(--space-6) !important; }
+    .pto-form { display: flex; flex-wrap: wrap; gap: 12px 16px; align-items: flex-end; margin-bottom: 14px; }
+    .pto-form .field { display: flex; flex-direction: column; gap: 4px; margin: 0; }
+    .pto-form .pto-note { flex: 1 1 220px; }
+    .pto-form .pto-note input { width: 100%; }
+    .pto-form .pto-part { border: none; padding: 0; display: flex; flex-direction: row; gap: 12px; align-items: center; }
+    .pto-form .pto-part legend { font-size: 14px; font-weight: 600; color: var(--text-accent); padding: 0; margin-bottom: 4px; }
+    .pto-form .pto-part label { display: flex; align-items: center; gap: 6px; margin: 0; white-space: nowrap; cursor: pointer; color: var(--text-primary); font-weight: normal; }
+    .pto-help { flex-basis: 100%; margin: 0; font-size: 0.85em; color: var(--text-secondary); }
+    .pto-requests { width: 100%; border-collapse: collapse; font-size: 0.9em; }
+    .pto-requests th, .pto-requests td { text-align: left; padding: 8px; border-bottom: 1px solid var(--panel-border); vertical-align: top; }
+    .pto-requests .pto-st-withdrawn, .pto-requests .pto-st-rejected { opacity: 0.75; }
 
     .profile-card {
         background: var(--panel-bg);
@@ -341,55 +402,48 @@ require_once __DIR__ . '/inc/head.php';
     }
     .wo-card:hover { background: var(--surface-2); }
 
-    /* Proficiency + skill chips */
-    .prof-chip {
-        background: var(--surface-1); padding: 8px 15px; border-radius: var(--radius-md);
-        font-size: var(--fs-sm); display: flex; align-items: center; gap: 10px;
-        border: 1px solid var(--panel-border);
-    }
-    .skill-form { display: flex; gap: 10px; margin-bottom: 16px; }
-    .skill-form input { flex: 1; padding: 10px; border-radius: var(--radius-sm); background: var(--input-bg); border: 1px solid var(--input-border); color: var(--input-text); font-family: inherit; }
-    #skillsContainer { display: flex; flex-wrap: wrap; gap: 10px; }
-    .skill-badge {
-        display: inline-flex; align-items: center; gap: 8px;
-        background: var(--surface-1); border: 1px solid var(--panel-border);
-        padding: 8px 14px; border-radius: var(--radius-full);
-        font-size: var(--fs-sm); font-weight: 600; color: var(--text-primary);
-    }
-    .skill-badge .del-btn { cursor: pointer; color: var(--danger); font-weight: 700; padding: 0 2px; }
-    .skill-badge .del-btn:hover { transform: scale(1.2); }
+    .device-list { width: 100%; border-collapse: collapse; margin-top: 14px; font-size: 0.92em; }
+    .device-list th, .device-list td { padding: 8px 6px; border-bottom: 1px solid var(--panel-border); text-align: start; vertical-align: middle; }
+    .device-list th { color: var(--text-secondary); font-weight: 600; font-size: 0.85em; }
+    .device-revoked td { color: var(--text-secondary); text-decoration: line-through; }
+    .device-pair-form { display: flex; gap: 10px; flex-wrap: wrap; align-items: end; margin-top: 12px; }
+    .device-pair-form .field { flex: 1 1 200px; margin: 0; }
+    .device-pair-result { margin: 14px 0; padding: 16px; border: 1px solid var(--success); border-radius: var(--radius-md); background: var(--surface-1); text-align: center; }
+    .device-qr { display: inline-block; padding: 10px; background: #ffffff; border-radius: 8px; margin: 10px auto; }
+    .device-token { display: block; word-break: break-all; font-size: 0.85em; padding: 8px; user-select: all; }
+    .device-help { color: var(--text-secondary); font-size: 0.9em; margin: 0 0 6px; }
 </style>
 <?php include 'nav.php'; ?>
 
-<div class="dashboard-container">
+<main class="dashboard-container">
     <div class="page-header">
-        <h1>👤 <?= __e('profile.title') ?></h1>
+        <h1>👤 <?= __e('nav.my_profile') ?></h1>
     </div>
 
     <?php if ($msg): ?>
-        <div class="msg <?= $msg_type ?>" role="<?= $msg_type === 'error' ? 'alert' : 'status' ?>"><?= htmlspecialchars($msg) ?></div>
+        <div class="msg <?= htmlspecialchars((string)($msg_type), ENT_QUOTES, 'UTF-8') ?>" role="<?= $msg_type === 'error' ? 'alert' : 'status' ?>"><?= htmlspecialchars($msg) ?></div>
     <?php endif; ?>
 
     <div class="profile-grid">
 
         <!-- LEFT COLUMN: Identity card -->
-        <div style="display:flex; flex-direction:column; gap:20px;">
+        <div data-cn="<?= WCC_CN ?>" data-css="display:flex; flex-direction:column; gap:20px;">
 
-            <div class="profile-card" style="text-align:center;">
+            <div class="profile-card" data-cn="<?= WCC_CN ?>" data-css="text-align:center;">
                 <div class="avatar-ring" aria-hidden="true">👤</div>
-                <div style="font-size:1.4em; font-weight:800; color:var(--text-primary); margin-bottom:6px;">
-                    <?= htmlspecialchars($me['full_name'] ?: strtoupper($me['username'])) ?>
-                    <span class="fs-xs text-muted" style="display:block; font-weight:600;"><?= __e('profile.badge', ['n' => $me['badge_number'] ?? __('common.na')]) ?></span>
+                <div data-cn="<?= WCC_CN ?>" data-css="font-size:1.4em; font-weight:800; color:var(--text-primary); margin-bottom:6px;">
+                    <?= htmlspecialchars($me['full_name'] ?: strtoupper((string)$me['username'])) ?>
+                    <span class="fs-xs text-muted" data-cn="<?= WCC_CN ?>" data-css="display:block; font-weight:600;"><?= __e('profile.badge', ['n' => $me['badge_number'] ?? __('common.na')]) ?></span>
                 </div>
-                <div class="role-badge">L<?= $me['role_level'] ?> — <?= $role_name ?></div>
+                <div class="role-badge">L<?= htmlspecialchars((string)($me['role_level']), ENT_QUOTES, 'UTF-8') ?> — <?= htmlspecialchars((string)($role_name), ENT_QUOTES, 'UTF-8') ?></div>
                 <hr class="section-sep">
                 <div class="stat-row">
                     <span class="lbl"><?= __e('profile.user_id') ?></span>
-                    <span class="val">#<?= $uid ?></span>
+                    <span class="val">#<?= htmlspecialchars((string)($uid), ENT_QUOTES, 'UTF-8') ?></span>
                 </div>
                 <div class="stat-row">
                     <span class="lbl"><?= __e('profile.member_since') ?></span>
-                    <span class="val"><?= date('d M Y', strtotime($me['created_at'])) ?></span>
+                    <span class="val"><?= wcc_date('d M Y', strtotime((string)$me['created_at'])) ?></span>
                 </div>
                 <div class="stat-row">
                     <span class="lbl"><?= __e('profile.session_timeout_row') ?></span>
@@ -403,8 +457,9 @@ require_once __DIR__ . '/inc/head.php';
 
             <!-- Self-service profile edit -->
             <div class="profile-card">
-                <h3>✏️ <?= __e('profile.edit') ?></h3>
+                <h2>✏️ <?= __e('profile.edit') ?></h2>
                 <form method="POST">
+                <input type="hidden" name="csrf" value="<?= htmlspecialchars(wcc_csrf_token(), ENT_QUOTES, 'UTF-8') ?>">
                     <input type="hidden" name="action" value="save_profile">
                     <div class="field">
                         <label for="pf_full_name"><?= __e('profile.full_name') ?></label>
@@ -422,17 +477,23 @@ require_once __DIR__ . '/inc/head.php';
                         <label for="pf_department"><?= __e('profile.department') ?></label>
                         <input type="text" id="pf_department" name="department" value="<?= htmlspecialchars($me['department'] ?? '') ?>">
                     </div>
+                    <div class="field">
+                        <label for="pf_badge_number"><?= __e('profile.badge_number') ?></label>
+                        <input type="text" id="pf_badge_number" value="<?= htmlspecialchars($me['badge_number'] ?? '') ?>" readonly aria-describedby="pf_badge_hint">
+                        <span class="fs-xs text-muted" id="pf_badge_hint"><?= __e('profile.badge_admin_only') ?></span>
+                    </div>
                     <button type="submit" class="btn btn-primary btn-block"><?= __e('profile.save') ?></button>
                 </form>
             </div>
 
             <!-- Change Password -->
             <div class="profile-card">
-                <h3>🔑 <?= __e('profile.change_password') ?></h3>
+                <h2>🔑 <?= __e('profile.change_password') ?></h2>
                 <form id="changePasswordForm" method="POST" action="/my_profile.php"
                       data-confirm-msg="<?= htmlspecialchars(__('profile.confirm_change_pw'), ENT_QUOTES, 'UTF-8') ?>"
                       data-confirm-btn="<?= htmlspecialchars(__('profile.update_password'), ENT_QUOTES, 'UTF-8') ?>"
-                      onsubmit="return wccSubmitPasswordChange(event);">
+                      data-cn="<?= WCC_CN ?>" data-on-submit="return wccSubmitPasswordChange(event);">
+                <input type="hidden" name="csrf" value="<?= htmlspecialchars(wcc_csrf_token(), ENT_QUOTES, 'UTF-8') ?>">
                     <input type="hidden" name="action" value="change_password">
                     <div class="field">
                         <label for="pw_current"><?= __e('profile.current_password') ?></label>
@@ -449,7 +510,7 @@ require_once __DIR__ . '/inc/head.php';
                     <button type="submit" class="btn btn-primary btn-block"><?= __e('profile.update_password') ?></button>
                 </form>
             </div>
-            <script>
+            <script nonce="<?= WCC_CN ?>">
             // Avoid embedding JSON strings inside onclick="..." (breaks HTML attributes).
             window.wccSubmitPasswordChange = function (e) {
                 var form = e.target;
@@ -458,8 +519,8 @@ require_once __DIR__ . '/inc/head.php';
                     return true;
                 }
                 e.preventDefault();
-                var msg = form.getAttribute('data-confirm-msg') || 'Change password?';
-                var btn = form.getAttribute('data-confirm-btn') || 'Update Password';
+                var msg = form.getAttribute('data-confirm-msg') || t('profile.change_password_q');
+                var btn = form.getAttribute('data-confirm-btn') || t('profile.update_password');
                 var go = function () {
                     form.dataset.pwConfirmed = '1';
                     // requestSubmit re-fires onsubmit with the flag set
@@ -477,97 +538,380 @@ require_once __DIR__ . '/inc/head.php';
                 return false;
             };
             </script>
+
+            <!-- Companion app: paired devices (inc/devices.php) -->
+            <?php
+            require_once __DIR__ . '/inc/devices.php';
+            $wccDevices = wcc_device_list($pdo, $uid);
+            $wccDeviceFlash = $_SESSION['wcc_device_flash'] ?? null;
+            unset($_SESSION['wcc_device_flash']);
+            ?>
+            <div class="profile-card" id="devices">
+                <h2>📱 <?= __e('profile.devices.title') ?></h2>
+                <p class="device-help"><?= __e('profile.devices.help') ?></p>
+                <?php if (is_array($wccDeviceFlash) && !empty($wccDeviceFlash['token'])): ?>
+                    <div class="device-pair-result" role="status">
+                        <p><strong><?= __e('profile.devices.scan_now', ['label' => (string)$wccDeviceFlash['label']]) ?></strong></p>
+                        <div id="wccDeviceQr" class="device-qr" data-token="<?= htmlspecialchars((string)$wccDeviceFlash['token'], ENT_QUOTES, 'UTF-8') ?>"></div>
+                        <p class="device-help"><?= __e('profile.devices.or_type') ?></p>
+                        <code class="device-token"><?= htmlspecialchars((string)$wccDeviceFlash['token'], ENT_QUOTES, 'UTF-8') ?></code>
+                        <p class="device-help"><?= __e('profile.devices.shown_once') ?></p>
+                    </div>
+                    <script src="<?= wcc_asset('/js/qrcode.min.js') ?>" nonce="<?= WCC_CN ?>"></script>
+                    <script nonce="<?= WCC_CN ?>">
+                    (function () {
+                        var box = document.getElementById('wccDeviceQr');
+                        if (!box || typeof QRCode === 'undefined') { return; }
+                        /* what the app reads: this server's address and the device token */
+                        var payload = JSON.stringify({ wcc: 'pair', v: 1, url: location.origin, token: box.getAttribute('data-token') || '' });
+                        new QRCode(box, { text: payload, width: 220, height: 220, colorDark: '#000000', colorLight: '#ffffff', correctLevel: QRCode.CorrectLevel.M });
+                    })();
+                    </script>
+                <?php endif; ?>
+                <form method="POST" action="/my_profile.php#devices" class="device-pair-form">
+                    <input type="hidden" name="csrf" value="<?= htmlspecialchars(wcc_csrf_token(), ENT_QUOTES, 'UTF-8') ?>">
+                    <input type="hidden" name="action" value="pair_device">
+                    <div class="field">
+                        <label for="deviceLabel"><?= __e('profile.devices.label') ?></label>
+                        <input type="text" id="deviceLabel" name="device_label" maxlength="80" required placeholder="<?= __e('profile.devices.label_placeholder') ?>">
+                    </div>
+                    <button type="submit" class="btn btn-primary"><?= __e('profile.devices.pair') ?></button>
+                </form>
+                <?php if ($wccDevices): ?>
+                    <div class="table-scroll">
+                    <table class="device-list">
+                        <thead><tr>
+                            <th><?= __e('profile.devices.col_device') ?></th>
+                            <th><?= __e('profile.devices.col_paired') ?></th>
+                            <th><?= __e('profile.devices.col_last_used') ?></th>
+                            <th></th>
+                        </tr></thead>
+                        <tbody>
+                        <?php
+                        /* the card is a narrow column: this year's dates without the year, older ones without the time
+                           (a full "18 Oct 2026, 00:01" broke over three lines) */
+                        $devWhen = static function (string $at): string {
+                            $t = (int)strtotime($at);
+                            return wcc_date(date('Y', $t) === date('Y') ? 'd M, H:i' : 'd M Y', $t);
+                        };
+                        foreach ($wccDevices as $d): $revoked = $d['revoked_at'] !== null; ?>
+                            <tr class="<?= $revoked ? 'device-revoked' : '' ?>">
+                                <td><?= htmlspecialchars((string)$d['label'], ENT_QUOTES, 'UTF-8') ?></td>
+                                <td><?= htmlspecialchars($devWhen((string)$d['created_at']), ENT_QUOTES, 'UTF-8') ?></td>
+                                <td><?= $d['last_used_at'] !== null ? htmlspecialchars($devWhen((string)$d['last_used_at']), ENT_QUOTES, 'UTF-8') : __e('profile.devices.never_used') ?></td>
+                                <td>
+                                    <?php if ($revoked): ?>
+                                        <?= __e('profile.devices.revoked_on', ['date' => $devWhen((string)$d['revoked_at'])]) ?>
+                                    <?php else: ?>
+                                        <form method="POST" action="/my_profile.php#devices"
+                                              data-confirm-msg="<?= htmlspecialchars(__('profile.devices.revoke_confirm', ['label' => (string)$d['label']]), ENT_QUOTES, 'UTF-8') ?>"
+                                              data-confirm-btn="<?= htmlspecialchars(__('profile.devices.revoke'), ENT_QUOTES, 'UTF-8') ?>"
+                                              data-cn="<?= WCC_CN ?>" data-on-submit="return wccDeviceRevokeConfirm(event);">
+                                            <input type="hidden" name="csrf" value="<?= htmlspecialchars(wcc_csrf_token(), ENT_QUOTES, 'UTF-8') ?>">
+                                            <input type="hidden" name="action" value="revoke_device">
+                                            <input type="hidden" name="device_id" value="<?= (int)$d['device_id'] ?>">
+                                            <button type="submit" class="btn btn-danger btn-sm"><?= __e('profile.devices.revoke') ?></button>
+                                        </form>
+                                    <?php endif; ?>
+                                </td>
+                            </tr>
+                        <?php endforeach; ?>
+                        </tbody>
+                    </table>
+                    </div>
+                <?php endif; ?>
+            </div>
+            <script nonce="<?= WCC_CN ?>">
+            window.wccDeviceRevokeConfirm = function (e) {
+                var form = e.target;
+                if (form.dataset.confirmed === '1') { return true; }
+                e.preventDefault();
+                var go = function () { form.dataset.confirmed = '1'; form.submit(); };
+                if (typeof openWccConfirm === 'function') { openWccConfirm(form.getAttribute('data-confirm-msg') || '', go, form.getAttribute('data-confirm-btn') || ''); }
+                else if (window.confirm(form.getAttribute('data-confirm-msg') || '')) { go(); }
+                return false;
+            };
+            </script>
         </div>
 
         <!-- RIGHT COLUMN: Preferences & Dashboards -->
-        <div style="display:flex; flex-direction:column; gap:20px;">
+        <div data-cn="<?= WCC_CN ?>" data-css="display:flex; flex-direction:column; gap:20px;">
 
             <!-- Performance Dashboard -->
             <div class="profile-card">
-                <h3>📈 <?= __e('profile.performance') ?></h3>
+                <h2>📈 <?= __e('profile.performance') ?></h2>
                 <div class="stats-grid">
                     <div class="stat-box">
-                        <div class="val"><?= $total_interventions ?></div>
+                        <div class="val"><?= htmlspecialchars((string)($total_interventions), ENT_QUOTES, 'UTF-8') ?></div>
                         <div class="lbl"><?= __e('profile.interventions') ?></div>
                     </div>
                     <div class="stat-box">
-                        <div class="val"><?= $avg_wrench_time ?><span style="font-size:0.5em;">m</span></div>
+                        <div class="val"><?= htmlspecialchars((string)($avg_wrench_time), ENT_QUOTES, 'UTF-8') ?><span data-cn="<?= WCC_CN ?>" data-css="font-size:0.5em;">m</span></div>
                         <div class="lbl"><?= __e('profile.avg_wrench') ?></div>
                     </div>
                     <div class="stat-box">
-                        <div class="val"><?= $tickets_reported ?></div>
+                        <div class="val"><?= htmlspecialchars((string)($tickets_reported), ENT_QUOTES, 'UTF-8') ?></div>
                         <div class="lbl"><?= __e('profile.tickets_reported') ?></div>
                     </div>
                     <div class="stat-box">
-                        <div class="val"><?= $tickets_closed ?></div>
+                        <div class="val"><?= htmlspecialchars((string)($tickets_closed), ENT_QUOTES, 'UTF-8') ?></div>
                         <div class="lbl"><?= __e('profile.tickets_closed') ?></div>
                     </div>
                 </div>
 
-                <!-- Gamified Proficiencies Box -->
-                <div style="margin-top:20px; padding:15px; background:var(--surface-1); border-radius:var(--radius-md); border:1px solid var(--panel-border);">
-                    <div style="font-weight:600; margin-bottom:15px; font-size:1.1em; color:var(--text-accent);"><?= __e('profile.gamified') ?><?= wcc_gamified_help_button(__('profile.how_earned')) ?></div>
-                    <div style="display:flex; flex-wrap:wrap; gap:10px;">
-                        <?php if (!empty($gamifiedStats)): ?>
-                            <?php
-                            $__shown = 0;
-                            foreach ($gamifiedStats as $cat => $hours):
-                                // Only mapped categories score — same allow-list the Skill
-                                // Configurator describes and the Users Directory applies.
-                                if (!isset($skillAutoConfigs[$cat])) continue;
-                                $__cfg = $skillAutoConfigs[$cat];
-                                $__shown++;
+            </div>
 
-                                // Shared ladder (inc/gamification.php) — this used to be a local copy
-                                // with its own colours, so the same tier looked different here than
-                                // it did on the Users Directory.
-                                $__t = wcc_gamified_level((float)$hours);
-                                $badgeIcon = $__t['icon']; $badgeTier = $__t['tier']; $badgeColor = $__t['color'];
-                                $__next = wcc_gamified_next((float)$hours);
-                            ?>
-                                <div class="prof-chip" style="border-color:<?= $badgeColor ?>44;">
-                                    <!-- Icon pair: earned tier first, then the category's own icon
-                                         from the Skill Configurator. Keeping them together means the
-                                         eye reads "what level, on what" in one place, instead of the
-                                         category mark being buried in the label text. -->
-                                    <span style="display:inline-flex; align-items:center; gap:4px;" aria-hidden="true">
-                                        <span style="font-size:1.8em; filter: drop-shadow(0 0 2px <?= $badgeColor ?>);"><?= $badgeIcon ?></span>
-                                        <?php if (!empty($__cfg['icon'])): ?>
-                                            <span style="font-size:1.15em; opacity:.85;"><?= htmlspecialchars($__cfg['icon']) ?></span>
-                                        <?php endif; ?>
-                                    </span>
-                                    <div>
-                                        <div style="color:var(--text-primary); font-weight:bold;">
-                                            <?= htmlspecialchars($__cfg['skill_name'] ?: $cat) ?>
+            <!-- PTO Box -->
+            <div class="profile-card" id="time-off">
+                <h2>🏖️ <?= __e('profile.pto_title', ['year' => $currentYear]) ?></h2>
+                <div data-cn="<?= WCC_CN ?>" data-css="display:grid; grid-template-columns:1fr 1fr; gap:20px;">
+                    <div>
+                        <div data-cn="<?= WCC_CN ?>" data-css="margin-bottom:15px;">
+                            <div data-cn="<?= WCC_CN ?>" data-css="font-size:0.9em; color:var(--text-secondary); text-transform:uppercase; letter-spacing:0.5px;"><?= __e('profile.current_balance') ?></div>
+                            <div data-cn="<?= WCC_CN ?>" data-css="font-size:2.5em; font-weight:bold; color:<?= ((float)$myPto['balance'] < 0) ? 'var(--danger)' : 'var(--text-accent)' ?>; line-height:1;"><?= htmlspecialchars((string)$myPto['balance']) ?> <span data-cn="<?= WCC_CN ?>" data-css="font-size:0.4em; color:var(--text-secondary); font-weight:normal;"><?= __e('profile.days_unit') ?></span></div>
+                        </div>
+                        <div data-cn="<?= WCC_CN ?>" data-css="margin-bottom:12px;">
+                            <div data-cn="<?= WCC_CN ?>" data-css="font-size:0.9em; color:var(--text-secondary); text-transform:uppercase; letter-spacing:0.5px;"><?= __e('profile.booked_this_year') ?></div>
+                            <div data-cn="<?= WCC_CN ?>" data-css="font-size:1.5em; font-weight:bold; color:var(--text-primary);"><?= htmlspecialchars(wcc_pto_days_text((float)$myPtoBooked)) ?> <span data-cn="<?= WCC_CN ?>" data-css="font-size:0.5em; color:var(--text-secondary); font-weight:normal;"><?= __e('profile.days_unit') ?></span></div>
+                        </div>
+                        <div>
+                            <div data-cn="<?= WCC_CN ?>" data-css="font-size:0.9em; color:var(--text-secondary); text-transform:uppercase; letter-spacing:0.5px;"><?= __e('profile.monthly_replenish') ?></div>
+                            <div data-cn="<?= WCC_CN ?>" data-css="font-size:1.5em; font-weight:bold; color:var(--text-primary);"><?= htmlspecialchars((string)$myPto['replenish_rate']) ?> <span data-cn="<?= WCC_CN ?>" data-css="font-size:0.5em; color:var(--text-secondary); font-weight:normal;"><?= __e('profile.days_per_month') ?></span></div>
+                            <?php if ((float)$myPto['replenish_rate'] > 0 && $ptoHint !== ''): ?><div class="pto-rate-hint" data-cn="<?= WCC_CN ?>" data-css="font-size:0.72rem; color:var(--text-muted); margin-top:2px;"><?= htmlspecialchars($ptoHint, ENT_QUOTES, 'UTF-8') ?></div><?php endif; ?>
+                        </div>
+                    </div>
+                    <div>
+                        <div data-cn="<?= WCC_CN ?>" data-css="font-size:0.9em; color:var(--text-secondary); text-transform:uppercase; letter-spacing:0.5px; margin-bottom:5px;"><?= __e('profile.recent_pto_activity') ?></div>
+                        <div data-cn="<?= WCC_CN ?>" data-css="max-height: 140px; overflow-y:auto; border: 1px solid var(--panel-border); border-radius:var(--radius-md); padding:10px; background: rgba(0,0,0,0.2); font-size: 0.85em; color:var(--text-secondary);">
+                            <?php if (!empty($myPtoLogs)): ?>
+                                <?php foreach ($myPtoLogs as $log): ?>
+                                    <div data-cn="<?= WCC_CN ?>" data-css="border-bottom: 1px solid rgba(255,255,255,0.05); padding-bottom:5px; margin-bottom:5px;">
+                                        <div data-cn="<?= WCC_CN ?>" data-css="display:flex; justify-content:space-between; margin-bottom:2px;">
+                                            <strong data-cn="<?= WCC_CN ?>" data-css="color:var(--text-primary);"><?= htmlspecialchars(wcc_date('M j, Y', strtotime((string)$log['created_at']))) ?></strong>
+                                            <span data-cn="<?= WCC_CN ?>" data-css="color: <?= $log['amount'] < 0 ? '#ef4444' : '#10b981' ?>; font-weight:bold; background:<?= $log['amount'] < 0 ? 'rgba(239,68,68,0.1)' : 'rgba(16,185,129,0.1)' ?>; padding:2px 6px; border-radius:12px;">
+                                                <?= $log['amount'] > 0 ? '+' : '' ?><?= htmlspecialchars((string)($log['amount']), ENT_QUOTES, 'UTF-8') ?>
+                                            </span>
                                         </div>
-                                        <div class="text-muted" style="font-size:0.78em;"><?= htmlspecialchars($cat) ?></div>
-                                        <div style="color:<?= $badgeColor ?>;"><?= $badgeTier ?> (<?= round($hours, 1) ?>h)</div>
-                                        <?php if ($__next): ?>
-                                            <!-- A ladder is only motivating if the next rung is visible. -->
-                                            <div class="text-muted" style="font-size:0.78em; margin-top:2px;">
-                                                <?= __e('profile.h_to_next', ['h' => $__next['remaining'] . 'h', 'tier' => $__next['tier']['tier']]) ?> <?= $__next['tier']['icon'] ?>
-                                            </div>
-                                        <?php else: ?>
-                                            <div class="text-muted" style="font-size:0.78em; margin-top:2px;"><?= __e('profile.top_tier') ?></div>
-                                        <?php endif; ?>
+                                        <div data-cn="<?= WCC_CN ?>" data-css="font-style:italic;"><?= htmlspecialchars(wcc_pto_log_text($log), ENT_QUOTES, 'UTF-8') ?></div>
                                     </div>
-                                </div>
-                            <?php endforeach; ?>
-                            <?php if ($__shown === 0): ?>
-                                <div class="text-muted fs-sm" style="font-style:italic;">
-                                    <?= __e('profile.no_mapped_prof') ?>
-                                </div>
+                                <?php endforeach; ?>
+                            <?php else: ?>
+                                <div data-cn="<?= WCC_CN ?>" data-css="font-style:italic; text-align:center; padding:20px 0; opacity:0.6;"><?= __e('profile.no_pto_activity') ?></div>
                             <?php endif; ?>
-                        <?php else: ?>
-                            <div class="text-muted fs-sm" style="font-style:italic;"><?= __e('profile.no_prof') ?></div>
-                        <?php endif; ?>
+                        </div>
                     </div>
                 </div>
+
+                <!-- DR-07 A14: request time off - the person's own; a manage_pto holder accepts it -->
+                <h3 class="pto-head"><?= __e('profile.pto.request_title') ?></h3>
+                <?php if ($ptoFlash): ?>
+                    <div class="msg <?= !empty($ptoFlash['ok']) ? 'success' : 'error' ?>" role="<?= !empty($ptoFlash['ok']) ? 'status' : 'alert' ?>"><?= htmlspecialchars((string)$ptoFlash['msg'], ENT_QUOTES, 'UTF-8') ?></div>
+                <?php endif; ?>
+                <?php $ptoForm = is_array($ptoFlash['form'] ?? null) ? $ptoFlash['form'] : []; ?>
+                <form method="POST" action="/my_profile.php#time-off" class="pto-form">
+                    <input type="hidden" name="csrf" value="<?= htmlspecialchars(wcc_csrf_token(), ENT_QUOTES, 'UTF-8') ?>">
+                    <input type="hidden" name="action" value="pto_request">
+                    <div class="field">
+                        <label for="ptoFrom"><?= __e('profile.pto.from') ?></label>
+                        <input type="date" id="ptoFrom" name="start_date" required min="<?= htmlspecialchars($ptoToday, ENT_QUOTES, 'UTF-8') ?>" value="<?= htmlspecialchars((string)($ptoForm['start_date'] ?? ''), ENT_QUOTES, 'UTF-8') ?>">
+                    </div>
+                    <div class="field">
+                        <label for="ptoTo"><?= __e('profile.pto.to') ?></label>
+                        <input type="date" id="ptoTo" name="end_date" required min="<?= htmlspecialchars($ptoToday, ENT_QUOTES, 'UTF-8') ?>" value="<?= htmlspecialchars((string)($ptoForm['end_date'] ?? ''), ENT_QUOTES, 'UTF-8') ?>">
+                    </div>
+                    <fieldset class="field pto-part">
+                        <legend><?= __e('profile.pto.part') ?></legend>
+                        <label><input type="radio" name="day_part" value="full" <?= ($ptoForm['day_part'] ?? 'full') !== 'half' ? 'checked' : '' ?>> <?= __e('profile.pto.full_days') ?></label>
+                        <label><input type="radio" name="day_part" value="half" <?= ($ptoForm['day_part'] ?? '') === 'half' ? 'checked' : '' ?>> <?= __e('profile.pto.half_days') ?></label>
+                    </fieldset>
+                    <div class="field pto-note">
+                        <label for="ptoNote"><?= __e('profile.pto.note') ?></label>
+                        <input type="text" id="ptoNote" name="note" maxlength="255" value="<?= htmlspecialchars((string)($ptoForm['note'] ?? ''), ENT_QUOTES, 'UTF-8') ?>">
+                    </div>
+                    <p class="pto-help"><?= __e('profile.pto.help') ?></p>
+                    <button type="submit" class="btn btn-primary"><?= __e('profile.pto.send') ?></button>
+                </form>
+                <?php if ($myPtoRequests): ?>
+                    <div class="table-scroll">
+                    <table class="pto-requests">
+                        <thead><tr>
+                            <th><?= __e('profile.pto.col_dates') ?></th>
+                            <th><?= __e('profile.pto.col_days') ?></th>
+                            <th><?= __e('profile.pto.col_status') ?></th>
+                            <th></th>
+                        </tr></thead>
+                        <tbody>
+                        <?php foreach ($myPtoRequests as $pr):
+                            $prStatus = (string)$pr['status'];
+                            $prCanWithdraw = $prStatus === 'pending' || ($prStatus === 'approved' && (string)$pr['start_date'] > $ptoToday);
+                            $prStatusText = match ($prStatus) {
+                                'pending'   => __('profile.pto.st_pending'),
+                                'approved'  => __('profile.pto.st_approved', ['name' => (string)($pr['decided_by_name'] ?? '')])
+                                               . ((string)($pr['decision_note'] ?? '') !== '' ? ': ' . (string)$pr['decision_note'] : ''),   /* the approver's note was stored, never shown */
+                                'rejected'  => __('profile.pto.st_rejected', ['reason' => (string)($pr['decision_note'] ?? '')]),
+                                default     => __('profile.pto.st_withdrawn'),
+                            }; ?>
+                            <tr class="pto-st-<?= htmlspecialchars($prStatus, ENT_QUOTES, 'UTF-8') ?>">
+                                <td><?= htmlspecialchars(wcc_date('d M Y', (int)strtotime((string)$pr['start_date'])) . ' - ' . wcc_date('d M Y', (int)strtotime((string)$pr['end_date'])), ENT_QUOTES, 'UTF-8') ?><?= $pr['day_part'] === 'half' ? ' · ' . __e('profile.pto.half_days') : '' ?><?php if ((string)($pr['note'] ?? '') !== ''): ?><br><small><?= htmlspecialchars((string)$pr['note'], ENT_QUOTES, 'UTF-8') ?></small><?php endif; ?></td>
+                                <td><?= htmlspecialchars(wcc_pto_days_text((float)$pr['days']), ENT_QUOTES, 'UTF-8') ?></td>
+                                <td><?= htmlspecialchars($prStatusText, ENT_QUOTES, 'UTF-8') ?></td>
+                                <td>
+                                    <?php if ($prCanWithdraw): ?>
+                                        <form method="POST" action="/my_profile.php#time-off"
+                                              data-confirm-msg="<?= htmlspecialchars(__($prStatus === 'approved' ? 'profile.pto.withdraw_confirm_approved' : 'profile.pto.withdraw_confirm'), ENT_QUOTES, 'UTF-8') ?>"
+                                              data-confirm-btn="<?= htmlspecialchars(__('profile.pto.withdraw'), ENT_QUOTES, 'UTF-8') ?>"
+                                              data-cn="<?= WCC_CN ?>" data-on-submit="return wccDeviceRevokeConfirm(event);">
+                                            <input type="hidden" name="csrf" value="<?= htmlspecialchars(wcc_csrf_token(), ENT_QUOTES, 'UTF-8') ?>">
+                                            <input type="hidden" name="action" value="pto_withdraw">
+                                            <input type="hidden" name="request_id" value="<?= (int)$pr['request_id'] ?>">
+                                            <button type="submit" class="btn btn-secondary btn-sm"><?= __e('profile.pto.withdraw') ?></button>
+                                        </form>
+                                    <?php endif; ?>
+                                </td>
+                            </tr>
+                        <?php endforeach; ?>
+                        </tbody>
+                    </table>
+                    </div>
+                <?php endif; ?>
+            </div>
+
+            <!-- Personal Schedule Accordion -->
+            <div class="profile-card">
+                <details data-cn="<?= WCC_CN ?>" data-css="cursor: pointer;">
+                    <summary data-cn="<?= WCC_CN ?>" data-css="font-size: 1.17em; font-weight: bold; margin-bottom: 0;">📅 <?= __e('profile.my_schedule') ?></summary>
+                    <div data-cn="<?= WCC_CN ?>" data-css="margin-top: 15px;">
+                        <div data-cn="<?= WCC_CN ?>" data-css="display:flex; justify-content:space-between; align-items:center; margin-bottom: 10px;">
+                            <button type="button" class="btn btn-sm" data-cn="<?= WCC_CN ?>" data-on-click="changeMyMonth(-1)">&#8592;</button>
+                            <span id="myMonthLabel" data-cn="<?= WCC_CN ?>" data-css="font-weight:bold;"></span>
+                            <button type="button" class="btn btn-sm" data-cn="<?= WCC_CN ?>" data-on-click="changeMyMonth(1)">&#8594;</button>
+                        </div>
+                        <div id="myScheduleGrid" data-cn="<?= WCC_CN ?>" data-css="display:grid; grid-template-columns:repeat(7, 1fr); gap:4px; text-align:center; font-size:0.85em;">
+                            <!-- JS fills -->
+                        </div>
+                        <script nonce="<?= WCC_CN ?>">
+                            let myCurrentDate = new Date();
+                            myCurrentDate.setDate(1);
+                            
+                            function changeMyMonth(delta) {
+                                myCurrentDate.setMonth(myCurrentDate.getMonth() + delta);
+                                loadMySchedule();
+                            }
+                            
+                            async function loadMySchedule() {
+                                let y = myCurrentDate.getFullYear();
+                                let m = myCurrentDate.getMonth() + 1;
+                                document.getElementById('myMonthLabel').innerText = wccFormatDate(myCurrentDate, { month: 'long', year: 'numeric' });
+                                
+                                let res = await fetch(`/api/schedule.php?user_id=<?= $uid ?>&year=${y}&month=${m}`);
+                                let json = await res.json();
+                                if(json.status === 'success') renderMySchedule(y, m, json.data, json.settings);
+                            }
+                            
+                            function renderMySchedule(year, month, shifts, settings) {
+                                let grid = document.getElementById('myScheduleGrid');
+                                grid.innerHTML = '';
+                                wccWeekdayNames('short').forEach(function (n) {
+                                    var h = document.createElement('div');
+                                    h.textContent = n;
+                                    grid.appendChild(h);
+                                });
+                                
+                                let daysInMonth = new Date(year, month, 0).getDate();
+                                let firstDay = new Date(year, month - 1, 1).getDay();
+                                
+                                let shiftMap = {};
+                                shifts.forEach(s => shiftMap[s.shift_date] = s);
+                                
+                                let holidays = [];
+                                try { holidays = JSON.parse(settings.plant_holidays || '[]'); } catch(e){}
+                                
+                                let colors = {
+                                    day: {bg: '#3b82f6', text: '#fff'},
+                                    night: {bg: '#1e3a8a', text: '#fff'},
+                                    weekend: {bg: '#8b5cf6', text: '#fff'},
+                                    central: {bg: '#10b981', text: '#fff'},
+                                    pto: {bg: '#ec4899', text: '#fff'},
+                                    sick: {bg: '#f43f5e', text: '#fff'},
+                                    custom: {bg: '#8b5cf6', text: '#fff'},
+                                    holiday: {bg: '#f59e0b', text: '#fff'},
+                                    off: {bg: '#6b7280', text: '#fff'}
+                                };
+                                /* the stored colours go into data-css below: take only well-formed hex, per entry - the save
+                                   endpoint validates, but a restored or migrated settings row would not have passed through it */
+                                try {
+                                    const stored = JSON.parse(settings.schedule_colors || '{}');
+                                    const hex = (v) => typeof v === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(v);
+                                    Object.keys(colors).forEach((k) => {
+                                        const c = stored && stored[k];
+                                        if (c && hex(c.bg)) { colors[k].bg = c.bg; }
+                                        if (c && hex(c.text)) { colors[k].text = c.text; }
+                                    });
+                                } catch(e){}
+                                
+                                for(let i=0; i<firstDay; i++) {
+                                    let div = document.createElement('div');
+                                    grid.appendChild(div);
+                                }
+                                
+                                for(let d=1; d<=daysInMonth; d++) {
+                                    let div = document.createElement('div');
+                                    let curDate = new Date(year, month - 1, d);
+                                    let isWe = (curDate.getDay()===0 || curDate.getDay()===6);
+                                    let iso = `${year}-${String(month).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
+                                    let isHol = holidays.includes(iso);
+                                    
+                                    div.style.border = '1px solid var(--panel-border)';
+                                    div.style.padding = '4px';
+                                    div.style.borderRadius = '4px';
+                                    if(isWe) div.style.background = 'rgba(0,0,0,0.1)';
+                                    
+                                    let html = `<div data-cn="<?= WCC_CN ?>" data-css="font-weight:bold; ${isHol ? 'color:#f59e0b;' : ''}">${d}</div>`;
+                                    let s = shiftMap[iso];
+                                    if(s) {
+                                        let bg = '', txt = '', label = '';
+                                        if (s.shift_type === 'work' || s.shift_type === 'work_day' || s.shift_type === 'work_night' || s.shift_type === 'work_central') {
+                                            if (s.shift_type === 'work_day') { label = escapeHtml(t('schedule.short.work_day')); bg = colors.day.bg; txt = colors.day.text; }
+                                            else if (s.shift_type === 'work_night') { label = escapeHtml(t('schedule.short.work_night')); bg = colors.night.bg; txt = colors.night.text; }
+                                            else if (s.shift_type === 'work_central') { label = escapeHtml(t('schedule.short.work_central')); bg = colors.central.bg; txt = colors.central.text; }
+                                            else {
+                                                label = `${(s.shift_start||'').substring(0,5)}<br>${(s.shift_end||'').substring(0,5)}`;
+                                                if (s.shift_start === '14:00:00' && s.shift_end === '22:00:00') { bg = colors.night.bg; txt = colors.night.text; label = escapeHtml(t('schedule.short.work_night')); }
+                                                else if (s.shift_start === '06:00:00' && s.shift_end === '14:00:00') { bg = colors.day.bg; txt = colors.day.text; label = escapeHtml(t('schedule.short.work_day')); }
+                                                else if (s.shift_start === '08:00:00' && s.shift_end === '16:30:00') { bg = colors.central.bg; txt = colors.central.text; label = escapeHtml(t('schedule.short.work_central')); }
+                                                else { bg = colors.day.bg; txt = colors.day.text; }
+                                            }
+                                            if (isWe) { bg = colors.weekend.bg; txt = colors.weekend.text; }
+                                        } else if (s.shift_type === 'pto') {
+                                            label = escapeHtml(t('schedule.short.pto')); bg = colors.pto.bg; txt = colors.pto.text;
+                                        } else if (s.shift_type === 'sick') {
+                                            label = escapeHtml(t('schedule.short.sick')); bg = colors.sick.bg; txt = colors.sick.text;
+                                        } else if (s.shift_type === 'custom') {
+                                            label = escapeHtml(t('schedule.short.custom')); bg = colors.custom.bg; txt = colors.custom.text;
+                                        } else if (s.shift_type === 'off') {
+                                            label = escapeHtml(t('schedule.short.off')); bg = colors.off.bg; txt = colors.off.text;
+                                        } else if (s.shift_type === 'holiday') {
+                                            label = escapeHtml(t('schedule.short.holiday')); bg = colors.holiday.bg; txt = colors.holiday.text;
+                                        }
+                                        
+                                        if(label) {
+                                            html += `<div data-cn="<?= WCC_CN ?>" data-css="background:${bg}; color:${txt}; font-size:0.75em; border-radius:2px; margin-top:2px;">${label}</div>`;
+                                        }
+                                    }
+                                    div.innerHTML = html;
+                                    grid.appendChild(div);
+                                }
+                            }
+                            
+                            document.addEventListener('DOMContentLoaded', loadMySchedule);
+                        </script>
+                    </div>
+                </details>
             </div>
 
             <!-- Active Work Orders -->
             <div class="profile-card">
-                <h3>📋 <?= __e('profile.active_wos') ?></h3>
+                <h2>📋 <?= __e('profile.active_wos') ?></h2>
                 <?php if(empty($myWorkOrders)): ?>
                     <div class="wcc-empty"><span class="empty-icon" aria-hidden="true">🎉</span><p><?= __e('profile.no_active_wos') ?></p></div>
                 <?php else: ?>
@@ -575,7 +919,7 @@ require_once __DIR__ . '/inc/head.php';
                         <?php foreach($myWorkOrders as $wo): ?>
                             <div class="wo-card">
                                 <div>
-                                    <strong style="color:var(--text-primary);">WO #<?= $wo['wo_id'] ?></strong> — <span style="color:var(--text-accent); font-size:var(--fs-sm);"><?= htmlspecialchars($wo['status']) ?></span><br>
+                                    <strong data-cn="<?= WCC_CN ?>" data-css="color:var(--text-primary);"><?= __e('profile.wo_n', ['id' => $wo['wo_id']]) ?></strong> — <span data-cn="<?= WCC_CN ?>" data-css="color:var(--text-accent); font-size:var(--fs-sm);"><?= htmlspecialchars(__enum('wo.status', $wo['status'])) ?></span><br>
                                     <span class="text-muted fs-sm"><?= htmlspecialchars($wo['equip_name'] ?? __('ticket.unknown_machine')) ?></span>
                                 </div>
                                 <a class="btn btn-sm" href="/_maint/work_orders.php"><?= __e('common.view') ?></a>
@@ -587,17 +931,17 @@ require_once __DIR__ . '/inc/head.php';
 
             <!-- Recent Activity -->
             <div class="profile-card">
-                <h3>📜 <?= __e('profile.recent_activity') ?></h3>
+                <h2>📜 <?= __e('profile.recent_activity') ?></h2>
                 <?php if(empty($myRecentActivity)): ?>
                     <div class="wcc-empty"><span class="empty-icon" aria-hidden="true">📭</span><p><?= __e('profile.no_recent') ?></p></div>
                 <?php else: ?>
                     <div class="timeline-scroll">
                         <?php foreach($myRecentActivity as $act): ?>
                             <div class="timeline-item">
-                                <span class="timeline-time"><?= date('d M Y - H:i', strtotime($act['timestamp_logged'])) ?></span>
+                                <span class="timeline-time"><?= htmlspecialchars(wcc_date('d M Y - H:i', strtotime((string)$act['timestamp_logged']))) ?></span>
                                 <div class="timeline-desc">
                                     <?= __e('profile.logged_action', ['id' => $act['ticket_id']]) ?><br>
-                                    <span class="text-muted fs-sm">"<?= htmlspecialchars($act['action_taken']) ?>"</span>
+                                    <span class="text-muted fs-sm">"<?= htmlspecialchars((string)$act['action_taken']) ?>"</span>
                                 </div>
                             </div>
                         <?php endforeach; ?>
@@ -605,60 +949,18 @@ require_once __DIR__ . '/inc/head.php';
                 <?php endif; ?>
             </div>
 
-            <!-- Skills & Certifications -->
-            <div class="profile-card">
-                <h3>🎓 <?= __e('profile.skills') ?></h3>
-                <!-- The expiry column and the API have always supported a renewal date;
-                     only this input was missing, so certifications could never be given
-                     one through the UI. Optional — many skills genuinely never expire. -->
-                <div class="skill-form" style="flex-wrap:wrap; gap:8px;">
-                    <input type="text" id="newSkillName" placeholder="<?= __e('profile.new_skill') ?>" aria-label="<?= __e('profile.new_skill') ?>">
-                    <label for="newSkillExpiry" style="display:flex; align-items:center; gap:6px; font-size:0.85em; color:var(--text-secondary); white-space:nowrap;">
-                        <?= __e('profile.expires') ?>
-                        <input type="date" id="newSkillExpiry" aria-label="<?= __e('profile.skill_expiry') ?>"
-                               title="<?= __e('profile.skill_expiry') ?>"
-                               style="padding:6px 8px;">
-                    </label>
-                    <button type="button" class="btn btn-primary" onclick="addSkill()"><?= __e('common.add') ?></button>
-                </div>
-                <p class="text-muted fs-sm" style="margin:-4px 0 12px 0;">
-                    <?= __e('profile.skill_expiry_help', ['days' => WCC_SKILL_EXPIRY_WARN_DAYS]) ?>
-                </p>
-                <div id="skillsContainer">
-                    <?php if(empty($mySkills)): ?>
-                        <p id="noSkillsMsg" class="text-muted" style="text-align:center; width:100%;"><?= __e('profile.no_skills') ?></p>
-                    <?php else: ?>
-                        <?php foreach($mySkills as $skill):
-                            // Expiry was stored but never shown, so a lapsed LOTO
-                            // authorisation looked identical to a current one.
-                            $exp = wcc_skill_expiry($skill['expiry_date'] ?? null);
-                        ?>
-                            <span class="skill-badge" id="skill-<?= $skill['id'] ?>"
-                                  style="border-color: <?= $exp['color'] ?>66;"
-                                  title="<?= htmlspecialchars($exp['label']) ?>">
-                                🛡️ <span<?= $exp['state'] === 'expired' ? ' style="text-decoration:line-through; opacity:.8;"' : '' ?>><?= htmlspecialchars($skill['skill_name']) ?></span>
-                                <?php if ($exp['state'] !== 'none'): ?>
-                                    <small style="color:<?= $exp['color'] ?>; font-weight:700; margin-left:4px; white-space:nowrap;">
-                                        <?= $exp['icon'] ?> <?= htmlspecialchars($exp['label']) ?>
-                                    </small>
-                                <?php endif; ?>
-                                <span class="del-btn" role="button" tabindex="0" aria-label="<?= __e('profile.remove_skill') ?> <?= htmlspecialchars($skill['skill_name']) ?>" onclick="deleteSkill(<?= $skill['id'] ?>)">✖</span>
-                            </span>
-                        <?php endforeach; ?>
-                    <?php endif; ?>
-                </div>
-            </div>
-
             <!-- Session Timeout -->
             <div class="profile-card">
-                <h3>⏱️ <?= __e('profile.session_timeout') ?></h3>
-                <p class="text-muted fs-sm" style="margin-top:0;">
+                <h2>⏱️ <?= __e('profile.session_timeout') ?></h2>
+                <?php if ($can_personal_timeout): ?>
+                <p class="text-muted fs-sm" data-cn="<?= WCC_CN ?>" data-css="margin-top:0;">
                     <?= __e('profile.timeout_help', ['mins' => $global_timeout]) ?>
                 </p>
                 <form method="POST" id="timeoutForm">
+                <input type="hidden" name="csrf" value="<?= htmlspecialchars(wcc_csrf_token(), ENT_QUOTES, 'UTF-8') ?>">
                     <input type="hidden" name="action" value="save_timeout">
                     <input type="hidden" name="personal_timeout" id="timeoutHidden"
-                        value="<?= htmlspecialchars($me['session_timeout_mins'] ?? '') ?>">
+                        value="<?= htmlspecialchars((string)($me['session_timeout_mins'] ?? '')) ?>">
 
                     <div class="timeout-display" id="timeoutDisplay">
                         <?= $me['session_timeout_mins'] ? __e('profile.min_n', ['n' => $me['session_timeout_mins']]) : __e('profile.global_display', ['mins' => $global_timeout]) ?>
@@ -670,37 +972,50 @@ require_once __DIR__ . '/inc/head.php';
                     <input type="range" id="timeoutSlider" min="5" max="480" step="5"
                         aria-label="<?= __e('profile.timeout_label') ?>"
                         value="<?= $me['session_timeout_mins'] ?: $global_timeout ?>"
-                        oninput="updateSlider(this.value)">
+                        data-cn="<?= WCC_CN ?>" data-on-input="updateSlider(this.value)">
 
                     <div class="preset-btns">
-                        <button type="button" class="preset-btn" onclick="setPreset(15)"><?= __e('profile.preset_15') ?></button>
-                        <button type="button" class="preset-btn" onclick="setPreset(30)"><?= __e('profile.preset_30') ?></button>
-                        <button type="button" class="preset-btn" onclick="setPreset(60)"><?= __e('profile.preset_1h') ?></button>
-                        <button type="button" class="preset-btn" onclick="setPreset(120)"><?= __e('profile.preset_2h') ?></button>
-                        <button type="button" class="preset-btn" onclick="setPreset(240)"><?= __e('profile.preset_4h') ?></button>
-                        <button type="button" class="preset-btn" onclick="setPreset(480)"><?= __e('profile.preset_8h') ?></button>
+                        <button type="button" class="preset-btn" data-cn="<?= WCC_CN ?>" data-on-click="setPreset(15)"><?= __e('profile.preset_15') ?></button>
+                        <button type="button" class="preset-btn" data-cn="<?= WCC_CN ?>" data-on-click="setPreset(30)"><?= __e('profile.preset_30') ?></button>
+                        <button type="button" class="preset-btn" data-cn="<?= WCC_CN ?>" data-on-click="setPreset(60)"><?= __e('profile.preset_1h') ?></button>
+                        <button type="button" class="preset-btn" data-cn="<?= WCC_CN ?>" data-on-click="setPreset(120)"><?= __e('profile.preset_2h') ?></button>
+                        <button type="button" class="preset-btn" data-cn="<?= WCC_CN ?>" data-on-click="setPreset(240)"><?= __e('profile.preset_4h') ?></button>
+                        <button type="button" class="preset-btn" data-cn="<?= WCC_CN ?>" data-on-click="setPreset(480)"><?= __e('profile.preset_8h') ?></button>
                     </div>
 
-                    <div style="display:flex;gap:10px;margin-top:18px;">
-                        <button type="submit" class="btn btn-primary" style="flex:1;"><?= __e('profile.save_timeout') ?></button>
-                        <button type="button" class="btn" onclick="clearPersonalTimeout()"
-                            style="flex:1;border:1px solid var(--danger-border);color:var(--danger);background:transparent;">
+                    <div data-cn="<?= WCC_CN ?>" data-css="display:flex;gap:10px;margin-top:18px;">
+                        <button type="submit" class="btn btn-primary" data-cn="<?= WCC_CN ?>" data-css="flex:1;"><?= __e('profile.save_timeout') ?></button>
+                        <button type="button" class="btn" data-cn="<?= WCC_CN ?>" data-on-click="clearPersonalTimeout()"
+                            data-css="flex:1;border:1px solid var(--danger-border);color:var(--danger);background:transparent;">
                             <?= __e('profile.use_global') ?>
                         </button>
                     </div>
                 </form>
+                <?php else: ?>
+                <p class="text-muted fs-sm" data-cn="<?= WCC_CN ?>" data-css="margin-top:0;">
+                    <?= __e('profile.timeout_help', ['mins' => $global_timeout]) ?>
+                </p>
+                <div class="timeout-display" id="timeoutDisplay"><?= __e('profile.global_display', ['mins' => $global_timeout]) ?></div>
+                <p data-cn="<?= WCC_CN ?>" data-css="margin:12px 0 0;padding:10px 12px;border-radius:10px;border:1px solid #fda4af;background:#fff1f2;color:#9f1239;font-weight:700;font-size:.9rem;line-height:1.4;">
+                    <?= __e('profile.timeout_locked', ['mins' => $global_timeout]) ?>
+                    <span data-cn="<?= WCC_CN ?>" data-css="display:block;margin-top:6px;font-weight:600;font-size:.82rem;">
+                        <?= __e('profile.timeout_locked_help') ?>
+                    </span>
+                </p>
+                <?php endif; ?>
             </div>
 
             <!-- Language (profile only — all 34 catalog locales) -->
             <div class="profile-card">
-                <h3>🌐 <?= __e('lang.section') ?></h3>
-                <p class="text-muted fs-sm" style="margin-top:0;">
+                <h2>🌐 <?= __e('lang.section') ?></h2>
+                <p class="text-muted fs-sm" data-cn="<?= WCC_CN ?>" data-css="margin-top:0;">
                     <?= __e('lang.help') ?>
                 </p>
                 <form method="POST">
+                <input type="hidden" name="csrf" value="<?= htmlspecialchars(wcc_csrf_token(), ENT_QUOTES, 'UTF-8') ?>">
                     <input type="hidden" name="action" value="save_locale">
-                    <label for="profile_locale" style="display:block; margin-bottom:6px; font-weight:600;"><?= __e('lang.label') ?></label>
-                    <select id="profile_locale" name="locale" style="width:100%; max-width:420px; padding:10px 12px; border-radius:8px; border:1px solid var(--panel-border); background:var(--input-bg); color:var(--text-primary); margin-bottom:12px;">
+                    <label for="profile_locale" data-cn="<?= WCC_CN ?>" data-css="display:block; margin-bottom:6px; font-weight:600;"><?= __e('lang.label') ?></label>
+                    <select id="profile_locale" name="locale" data-cn="<?= WCC_CN ?>" data-css="width:100%; max-width:420px; padding:10px 12px; border-radius:8px; border:1px solid var(--panel-border); background:var(--input-bg); color:var(--text-primary); margin-bottom:12px;">
                         <?php
                         $catalog = wcc_locale_catalog();
                         $byGroup = [];
@@ -711,10 +1026,13 @@ require_once __DIR__ . '/inc/head.php';
                         }
                         foreach ($byGroup as $groupName => $items):
                         ?>
-                        <optgroup label="<?= htmlspecialchars($groupName, ENT_QUOTES, 'UTF-8') ?>">
+                        <optgroup label="<?= htmlspecialchars(__enum('lang.group', $groupName), ENT_QUOTES, 'UTF-8') ?>">
                             <?php foreach ($items as $code => $meta):
                                 $ready = wcc_locale_pack_ready($code);
-                                $label = $meta['label'] . ' — ' . $meta['native'];
+                                /* the language's name in the reader's language (CLDR), then in its own */
+                                $nameKey = 'lang.name.' . str_replace('-', '_', strtolower($code));
+                                $inReader = __($nameKey);
+                                $label = ($inReader === $nameKey ? $meta['label'] : $inReader) . ' — ' . $meta['native'];
                                 if (!$ready) {
                                     $label .= ' (' . __('lang.fallback_hint') . ')';
                                 }
@@ -734,18 +1052,18 @@ require_once __DIR__ . '/inc/head.php';
 
             <!-- Visual Preferences (per-device, localStorage) -->
             <div class="profile-card">
-                <h3>🎨 <?= __e('profile.visual_prefs') ?></h3>
-                <p class="text-muted fs-sm" style="margin-top:0;">
+                <h2>🎨 <?= __e('profile.visual_prefs') ?></h2>
+                <p class="text-muted fs-sm" data-cn="<?= WCC_CN ?>" data-css="margin-top:0;">
                     <?= __e('profile.visual_help') ?>
                 </p>
-                <label style="display:flex; align-items:center; justify-content:space-between; gap:14px; cursor:pointer; padding:6px 0;">
+                <label data-cn="<?= WCC_CN ?>" data-css="display:flex; align-items:center; justify-content:space-between; gap:14px; cursor:pointer; padding:6px 0;">
                     <span><strong><?= __e('profile.silk_ribbon') ?></strong></span>
                     <input type="checkbox" id="waveBgToggle"
-                        onchange="if(typeof wccSetWaveBg==='function'){wccSetWaveBg(this.checked);} showToast(this.checked ? (typeof t==='function'?t('profile.ribbon_on'):'Ribbon background on.') : (typeof t==='function'?t('profile.ribbon_off'):'Ribbon background off.'), 'info');"
-                        style="width:20px; height:20px; accent-color: var(--text-accent); cursor:pointer;">
+                        data-cn="<?= WCC_CN ?>" data-on-change="if(typeof wccSetWaveBg==='function'){wccSetWaveBg(this.checked);} showToast(this.checked ? (typeof t==='function'?t('profile.ribbon_on'):'Ribbon background on.') : (typeof t==='function'?t('profile.ribbon_off'):'Ribbon background off.'), 'info');"
+                        data-css="width:20px; height:20px; accent-color: var(--text-accent); cursor:pointer;">
                 </label>
             </div>
-            <script>
+            <script nonce="<?= WCC_CN ?>">
                 // Reflect this device's saved preference into the toggle (reads localStorage directly,
                 // so it works even before the deferred wave script has run).
                 (function () {
@@ -759,87 +1077,9 @@ require_once __DIR__ . '/inc/head.php';
 
         </div>
     </div>
-</div>
+</main>
 
-<script>
-    // ---- Skills Management ----
-    // Mirrors wcc_skill_expiry() in inc/gamification.php so a freshly added chip looks
-    // identical to one rendered by PHP on reload. Thresholds come from the server.
-    const WCC_SKILL_WARN_DAYS = <?= WCC_SKILL_EXPIRY_WARN_DAYS ?>;
-    function wccSkillExpiryJs(dateStr) {
-        if (!dateStr) return { state: 'none', label: '', color: '#94a3b8', icon: '' };
-        const today = new Date(); today.setHours(0, 0, 0, 0);
-        const exp = new Date(dateStr + 'T00:00:00');
-        if (isNaN(exp)) return { state: 'none', label: '', color: '#94a3b8', icon: '' };
-        const days = Math.floor((exp - today) / 86400000);
-        if (days < 0)  return { state: 'expired',  label: `Expired ${Math.abs(days)}d ago`, color: '#ef4444', icon: '⛔' };
-        if (days <= WCC_SKILL_WARN_DAYS)
-            return { state: 'expiring', label: days === 0 ? 'Expires today' : `Expires in ${days}d`, color: '#f97316', icon: '⚠️' };
-        return { state: 'valid', label: 'Valid until ' + exp.toLocaleDateString(undefined, {day:'numeric', month:'short', year:'numeric'}), color: '#10b981', icon: '' };
-    }
-
-    async function addSkill() {
-        const nameInput   = document.getElementById('newSkillName');
-        const expiryInput = document.getElementById('newSkillExpiry');
-        const name   = nameInput.value.trim();
-        const expiry = expiryInput ? expiryInput.value : '';
-        if(!name) return;
-
-        try {
-            const res = await fetch('/api/manage_skills.php', {
-                method: 'POST', headers: wccJsonHeaders(),
-                body: JSON.stringify(wccWithCsrf({ action: 'add', skill_name: name, expiry_date: expiry || null }))
-            });
-            const data = await res.json();
-            if(data.status === 'success') {
-                const container = document.getElementById('skillsContainer');
-                const noMsg = document.getElementById('noSkillsMsg');
-                if(noMsg) noMsg.style.display = 'none';
-
-                const e = wccSkillExpiryJs(expiry);
-                const span = document.createElement('span');
-                span.className = 'skill-badge';
-                span.id = `skill-${data.id}`;
-                span.title = e.label;
-                if (e.state !== 'none') span.style.borderColor = e.color + '66';
-                const nameHtml = e.state === 'expired'
-                    ? `<span style="text-decoration:line-through; opacity:.8;">${name}</span>` : name;
-                const expHtml = e.state === 'none' ? ''
-                    : ` <small style="color:${e.color}; font-weight:700; white-space:nowrap;">${e.icon} ${e.label}</small>`;
-                const remLabel = (typeof t === 'function' ? t('profile.remove_skill') : 'Remove skill') + ' ' + name;
-                span.innerHTML = `🛡️ ${nameHtml}${expHtml} <span class="del-btn" role="button" tabindex="0" aria-label="${remLabel}" onclick="deleteSkill(${data.id})">✖</span>`;
-                container.appendChild(span);
-                nameInput.value = '';
-                if (expiryInput) expiryInput.value = '';
-                showToast(typeof t === 'function' ? t('profile.skill_added') : 'Skill added.', 'success');
-            } else {
-                showToast(data.message || (typeof t === 'function' ? t('profile.could_not_add_skill') : 'Could not add skill.'), 'error');
-            }
-        } catch(e) { showToast(typeof t === 'function' ? t('profile.skill_add_error') : 'Error adding skill.', 'error'); }
-    }
-
-    async function deleteSkill(id) {
-        openWccConfirm(typeof t === 'function' ? t('profile.remove_skill_confirm') : 'Remove this skill?', async function() {
-            try {
-                const res = await fetch('/api/manage_skills.php', {
-                    method: 'POST', headers: wccJsonHeaders(),
-                    body: JSON.stringify(wccWithCsrf({ action: 'delete', id: id }))
-                });
-                const data = await res.json();
-                if(data.status === 'success') {
-                    document.getElementById(`skill-${id}`).remove();
-                    if(document.querySelectorAll('.skill-badge').length === 0) {
-                        const noMsg = document.getElementById('noSkillsMsg');
-                        if(noMsg) noMsg.style.display = 'block';
-                    }
-                    showToast(typeof t === 'function' ? t('profile.skill_removed') : 'Skill removed.', 'success');
-                } else {
-                    showToast(data.message || (typeof t === 'function' ? t('profile.could_not_remove_skill') : 'Could not remove skill.'), 'error');
-                }
-            } catch(e) { showToast(typeof t === 'function' ? t('profile.skill_remove_error') : 'Error removing skill.', 'error'); }
-        }, typeof t === 'function' ? t('profile.remove_skill_btn') : 'Remove Skill');
-    }
-
+<script nonce="<?= WCC_CN ?>">
     // ---- Session Timeout Slider ----
     const slider  = document.getElementById('timeoutSlider');
     const display = document.getElementById('timeoutDisplay');
@@ -850,9 +1090,9 @@ require_once __DIR__ . '/inc/head.php';
         val = parseInt(val);
         slider.style.background = `linear-gradient(to right, var(--text-accent) ${((val-5)/(480-5))*100}%, var(--panel-border) ${((val-5)/(480-5))*100}%)`;
         display.textContent = val >= 60
-            ? (val % 60 === 0 ? (val/60) + ' hr' : Math.floor(val/60) + 'h ' + (val%60) + 'm')
-            : (typeof t === 'function' ? t('profile.min_n', { n: val }) : (val + ' min'));
-        sublbl.textContent = (typeof t === 'function' ? t('profile.drag_timeout') : 'Drag to set your personal timeout');
+            ? (val % 60 === 0 ? t('profile.hr_n', { n: val / 60 }) : t('profile.h_min', { h: Math.floor(val / 60), m: val % 60 }))
+            : t('profile.min_n', { n: val });
+        sublbl.textContent = t('profile.drag_timeout');
         hidden.value = val;
         highlightPreset(val);
     }
@@ -864,21 +1104,28 @@ require_once __DIR__ . '/inc/head.php';
 
     function highlightPreset(val) {
         document.querySelectorAll('.preset-btn').forEach(btn => {
-            btn.classList.toggle('active', parseInt(btn.getAttribute('onclick').match(/\d+/)[0]) === val);
+            btn.classList.toggle('active', parseInt((btn.getAttribute('data-on-click') || '').match(/\d+/)[0]) === val);
         });
     }
 
     function clearPersonalTimeout() {
         hidden.value = '';
-        display.textContent = (typeof t === 'function' ? t('profile.global_display', { mins: <?= (int)$global_timeout ?> }) : 'Global (<?= $global_timeout ?> min)');
-        sublbl.textContent  = (typeof t === 'function' ? t('profile.using_global_short') : 'Using global default');
+        display.textContent = t('profile.global_display', { mins: <?= (int)$global_timeout ?> });
+        sublbl.textContent  = t('profile.using_global_short');
         document.getElementById('timeoutForm').submit();
     }
 
-    // Init slider gradient on load
-    updateSlider(slider.value);
-    highlightPreset(<?= $me['session_timeout_mins'] ?: $global_timeout ?>);
+    /* not while the page parses: t() and the dictionary load with defer, and this readout used to be
+       drawn before either existed - so its English fallback was all anyone ever saw */
+    document.addEventListener('DOMContentLoaded', function () {
+        if (slider) {
+            updateSlider(slider.value);
+            highlightPreset(<?= (int)($me['session_timeout_mins'] ?: $global_timeout) ?>);
+        }
+    });
 </script>
-<?= wcc_gamified_help_modal() ?>
+<?php if (!empty($can_personal_timeout)): ?>
+<script nonce="<?= WCC_CN ?>"><?= wcc_session_expiry_js((int)$resolved_timeout) ?></script>
+<?php endif; ?>
 </body>
 </html>

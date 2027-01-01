@@ -1,78 +1,62 @@
-# Installing WCC CMMS
+# Installing WCC OB1.5.0
 
-Two ways to run it. Pick one.
+Download the files from the [release page](../../releases/latest), not with "Code → Download ZIP": the repository also
+holds the phone app's source, which has no place on a web server.
 
----
+Two ways, the same WCC. Pick one.
 
-## Option A — XAMPP (Windows, no Docker)
+## A. Docker, everything included (Linux or Windows)
 
-**You need:** [XAMPP](https://www.apachefriends.org/) with **PHP 8.0+** and MySQL/MariaDB.
+You need Docker (Docker Engine with the compose plugin, or Docker Desktop) on a 64-bit Intel or AMD computer.
 
-1. **Download** `WCC-OB1.0.0.zip` from the
-   [latest release](../../releases/latest) and extract it.
+1. Download `WCC_1.5_DKR_IMG.zip` and unpack it into a folder that stays, for example `/opt/wcc` or `C:\wcc`.
+2. In that folder, start it.
 
-2. **Copy the files** into your web root, so `index.php` sits at
-   `C:\xampp\htdocs\index.php`.
+   Linux:
 
-3. **Create the database** — open <http://localhost/phpmyadmin>, create a database
-   named `workshop_db` with collation `utf8mb4_unicode_ci`.
+   ```
+   sudo sh start.sh
+   ```
 
-4. **Import the schema** — select `workshop_db` → **Import** → choose `schema.sql`
-   → **Go**. That creates all 79 tables, empty.
+   Windows, in PowerShell:
 
-5. **Start Apache + MySQL** in the XAMPP control panel, then open
-   <http://localhost>.
+   ```
+   powershell -ExecutionPolicy Bypass -File .\start.ps1
+   ```
 
-6. **First login** — the app creates a default administrator on first run and
-   forces a password change immediately. Change it before letting anyone else in.
+3. Open one of the addresses it lists. The setup wizard does the rest.
 
-### If the connection fails
+Once downloaded, it needs no internet. More: [docs/DOCKER.md](docs/DOCKER.md).
 
-Credentials live in `inc/db.php` and default to the standard XAMPP setup
-(`localhost` / `root` / empty password / `workshop_db`). Either match that, or set
-the environment variables `WCC_DB_HOST`, `WCC_DB_NAME`, `WCC_DB_USER`,
-`WCC_DB_PASS` — the code reads those first.
+## B. Your own web server, such as XAMPP
 
----
+You need Apache 2.4, PHP 8.4 or 8.2, MariaDB 10.4 or newer (not MySQL), and HTTPS.
 
-## Option B — Docker (any OS, one command)
+1. Download `WCC_OB1.5.zip` and copy its contents into the web folder (on XAMPP: `C:\xampp\htdocs`).
+2. Create an empty database with an account of its own.
+3. Open `https://<your server>/`. The setup wizard does the rest.
 
-**You need:** [Docker Desktop](https://www.docker.com/products/docker-desktop/).
+Every step, with the commands: [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md). HTTPS in a plant without internet:
+[docs/LOCAL_HTTPS_SETUP.md](docs/LOCAL_HTTPS_SETUP.md).
 
-```bash
-git clone https://github.com/devdave-online/WCC_CMMS.git
-cd WCC_CMMS
-docker compose up -d
+## The phone app
+
+1. Download `WCC_OB1.5_COMP_APP.zip`, unpack it and copy `WCC-Companion-OB1.5.0.apk` to the phone.
+2. **If the phone has the OB1.0 app, send its unsent work first, then uninstall it.** The new app is signed with
+   another key, so Android refuses to install it over the old one.
+3. Open the file on the phone and allow the installation. Android 7.0 or newer.
+4. In WCC on a computer: **My Profile → Companion app → Pair a phone**. Scan the code with the app.
+
+The phone needs to reach your WCC server over HTTPS. Without a connection, work is kept on the phone and sent later.
+
+## Check a download
+
+`SHA256SUMS.txt` on the release page lists the checksum of each file. In PowerShell:
+
+```
+Get-FileHash .\WCC_OB1.5.zip
 ```
 
-Open <http://localhost:8080>. See [DOCKER.md](DOCKER.md) for HTTPS, the demo
-dataset and public hosting.
+## Coming from OB1.0
 
----
-
-## Android companion (optional)
-
-`WCC-Companion-OB1.0.0.apk` on the [release page](../../releases/latest) adds
-camera QR/DataMatrix scanning and works offline. Android 8+, sideload it
-(Settings → allow installs from this source).
-
-It is a separate app on purpose: shop-floor intranets rarely have HTTPS, and
-browsers refuse camera access without it.
-
----
-
-## Requirements
-
-| | |
-|---|---|
-| PHP | 8.0 or newer (8.2 recommended) |
-| Database | MySQL 5.7+ / MariaDB 10.4+ |
-| Web server | Apache with `mod_rewrite`, or nginx |
-| Extensions | `pdo_mysql`, `mysqli` |
-| Browser | Any current browser |
-
-## Try before installing
-
-Live demo: **<https://141.147.117.183.nip.io>** — sign in as `a.rivera` with
-password `Demo2026!` (destructive actions are disabled there; they work normally
-in your own installation).
+OB1.5.0 is a new installation. It does not convert an OB1.0 database. Keep the old one until you no longer need its history.

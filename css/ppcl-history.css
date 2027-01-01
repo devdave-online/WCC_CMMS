@@ -1,0 +1,23 @@
+/* PPCL - what happened with a value that was not OK (OP-112): on the run page and on the record, and in print.
+   Colours only from the CSS tokens, logical properties for right-to-left languages. */
+.ppcl-hist-box { margin-block: 8px 0; }
+.ppcl-hist-box[hidden] { display: none; }
+.ppcl-exe-earlier .ppcl-hist-box { flex-basis: 100%; }
+.ppcl-hist-head { display: block; font-size: 0.82em; color: var(--text-muted); margin-block-end: 4px; }
+.ppcl-hist { list-style: none; margin: 0; padding: 0; border-inline-start: 2px solid var(--panel-border); }
+.ppcl-hist li { padding-block: 3px; padding-inline: 12px 0; border-inline-start: 4px solid transparent; margin-inline-start: -3px;
+    font-size: 0.9em; line-height: 1.45; color: var(--text-primary); overflow-wrap: anywhere; }
+.ppcl-hist li.is-err { border-inline-start-color: var(--danger); }
+.ppcl-hist li.is-ok { border-inline-start-color: var(--success); }
+.ppcl-hist li.is-warn { border-inline-start-color: var(--warning); }
+.ppcl-hist-extra { color: var(--text-secondary); }
+.ppcl-hist-extra::before, .ppcl-hist-at::before { content: '\00B7\00A0'; color: var(--text-muted); }
+.ppcl-hist-at { color: var(--text-muted); font-size: 0.9em; white-space: nowrap; }
+.ppcl-hist-value + .ppcl-hist-value { margin-block-start: var(--space-4); }
+.ppcl-hist-value h3 { margin-block: 0 6px; }
+
+@media print {
+    .ppcl-rec .pcm-panel.ppcl-rec-history { break-inside: auto; }
+    .ppcl-hist-value { break-inside: avoid; }
+    .ppcl-hist, .ppcl-rec .ppcl-hist li { border-color: #999 !important; }
+}

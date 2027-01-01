@@ -1,0 +1,78 @@
+/* Process Parameters (PPCL) - the register of records (_ppcl/records.php) and one record (_ppcl/record.php).
+   Built on css/pcm.css and the CMMS tokens; logical properties only, so an RTL page mirrors. The record prints
+   from its own page: the @media print block below hides the shell (sidebar, menu button, buttons, forms). */
+
+/* X-10 Q13: an earlier rejection beside the approval that followed it */
+.ppcl-rec-rejected { display: block; margin-block-start: 6px; padding: 4px 8px; border-radius: 6px; font-size: 0.88em;
+    background: var(--danger-bg); border: 1px solid var(--danger-border); color: var(--text-primary); overflow-wrap: anywhere; }
+
+.ppcl-rec-filters input[type="date"] { padding: 6px 8px; border-radius: 8px; background: var(--input-bg);
+    border: 1px solid var(--input-border); color: var(--text-primary); font: inherit; }
+.ppcl-rec-filters .ppcl-rec-date { display: inline-flex; align-items: center; gap: 6px; color: var(--text-secondary); font-size: 0.9em; }
+.ppcl-rec-filters label.check { display: inline-flex; align-items: center; gap: 6px; color: var(--text-secondary); font-size: 0.9em; }
+.ppcl-rec-no { font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; font-weight: 700; white-space: nowrap; color: var(--text-accent); }
+.ppcl-rec-path { font-size: 0.85em; }
+.ppcl-rec-table td:nth-child(4) { min-width: 200px; }
+.ppcl-rec-hint { margin-top: var(--space-4); font-size: 0.85em; }
+
+.ppcl-rec-kicker { margin: 0 0 4px; font-size: 0.78em; font-weight: 600; letter-spacing: 1.2px; text-transform: uppercase; color: var(--text-muted); }
+.pcm-head h1.ppcl-rec-title { font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.pcm-head h1.ppcl-rec-title .pcm-chip { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; font-size: 0.4em; letter-spacing: 0; }
+.ppcl-rec-text { white-space: pre-line; }
+.ppcl-rec-params tr.is-fail td { background: var(--danger-bg); }
+.ppcl-rec-params tr.is-override td { background: var(--warning-bg); }
+.ppcl-rec-params td:first-child { min-width: 180px; }
+.ppcl-rec-params td .pcm-chip { margin-block-start: 2px; }
+.ppcl-rec-sc { text-decoration: none; cursor: help; }
+.ppcl-rec-sigbox { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; margin-block-start: var(--space-4); }
+.ppcl-rec-sig { max-width: min(360px, 100%); max-height: 140px; background: #fbfbf8; border: 1px solid var(--panel-border); border-radius: 6px; padding: 4px; }
+.ppcl-rec-sig-text { margin: 0; color: var(--text-primary); }
+.ppcl-rec-void strong { margin-inline-end: 6px; }
+/* OP-53: reasons added after the void, inside the void banner (they print with it) */
+.ppcl-rec-voidnotes { margin: 8px 0 0; padding-inline-start: 18px; display: flex; flex-direction: column; gap: 4px; }
+.ppcl-rec-voidnote-meta { display: block; font-size: 0.85em; opacity: 0.85; }
+.ppcl-print-only { display: none; }
+
+@media (max-width: 600px) {
+    .ppcl-rec-filters input[type="search"] { flex: 1 1 100%; }
+    .ppcl-rec-table td:nth-child(4), .ppcl-rec-params td:first-child { min-width: 0; }
+}
+
+/* Print: the record as a sheet of paper - black on white whatever the screen theme, no navigation, no buttons,
+   no forms. Plain black and white here on purpose: the theme tokens are light-on-dark in the dark theme. */
+@media print {
+    #mobileNavToggle, .sidebar-backdrop, .wcc-sidebar, .ppcl-no-print, .ppcl-rec form, .wcc-pager { display: none !important; }
+    html, body { background: #fff !important; }
+    body { margin: 0 !important; padding: 0 !important; font-size: 10pt; }
+    .dashboard-container.ppcl-rec { max-width: none; margin: 0; padding: 0 !important; border: 0 !important; box-shadow: none !important;
+        background: #fff !important; backdrop-filter: none !important; overflow: visible !important; }
+    .ppcl-rec, .ppcl-rec * { color: #000 !important; }
+    .ppcl-rec .pcm-panel { background: #fff !important; border: 1px solid #999 !important; box-shadow: none !important; padding: 8px 12px; margin-bottom: 10px;
+        break-inside: avoid-page; }
+    .ppcl-rec .pcm-panel.ppcl-rec-set { break-inside: auto; }
+    .ppcl-rec .pcm-table-wrap { overflow: visible; }
+    .ppcl-rec .pcm-chip { background: #fff !important; border: 1px solid #000 !important; }
+    .ppcl-rec .pcm-notice { background: #fff !important; border: 2px solid #000 !important; }
+    .ppcl-rec .ppcl-rec-params tr.is-fail td, .ppcl-rec .ppcl-rec-params tr.is-override td { background: #eee !important; }
+    .ppcl-rec th, .ppcl-rec td { border-bottom: 1px solid #bbb !important; }
+    .ppcl-rec thead { display: table-header-group; }
+    .ppcl-rec tr { break-inside: avoid; }
+    .ppcl-rec-sig { border: 1px solid #999; }
+    /* a sheet is as narrow as a tablet: none of the phone's one-column rules here (OP-111) */
+    .ppcl-rec .pcm-facts { grid-template-columns: max-content 1fr !important; gap: 2px 18px !important; }
+    .ppcl-rec > .pcm-head { margin-top: 0 !important; padding: 0 !important; }
+    .ppcl-rec .pcm-table th, .ppcl-rec .pcm-table td { padding: 5px 4px !important; font-size: 8.5pt; letter-spacing: 0 !important; }
+    .ppcl-rec-rejected { background: #fff !important; border: 1px solid #999 !important; padding: 2px 6px; min-width: 34mm; overflow-wrap: normal; }
+    .ppcl-print-only { display: block; margin-top: 12px; font-size: 8pt; }
+}
+
+/* signatures with who and when, the over-the-rate flag (OP-12) */
+.ppcl-rec-setline { margin-block: 0 var(--space-3); }
+.ppcl-rec-apsig { margin-block-start: var(--space-3); }
+.ppcl-rec-sigcopy { margin-block: var(--space-3) 0; font-size: 0.9em; }
+.ppcl-rec-overrate strong { margin-inline-end: 6px; }
+.ppcl-rec-overchip { white-space: nowrap; }
+
+/* OP-111: a printer with a long name must not push its dialog wider than a phone */
+#ppclRecPdf .pcm-form label, #ppclRecSend .pcm-form label { min-width: 0; }
+#ppclRecPdf .pcm-form select, #ppclRecSend .pcm-form select { width: 100%; min-width: 0; }

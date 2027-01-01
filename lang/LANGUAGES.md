@@ -9,8 +9,8 @@
 | Check | Result |
 |-------|--------|
 | Locale count | **34** (en + 33) |
-| Keys per pack | **747** (matches en) |
-| Missing keys | **0** (verified 2026-07-28) |
+| Keys per pack | **923** (matches en) |
+| Missing keys | **0** (verified 2026-09-27 by `_audit/verify_i18n.php`, which also checks placeholders and leftover pipeline markers) |
 | Empty values | **0** |
 | RTL | `ar`, `ur` (`dir=rtl` via `wcc_locale_dir`) |
 

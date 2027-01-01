@@ -17,6 +17,8 @@ class WccApplication : Application(), Configuration.Provider {
         super.onCreate()
         // Hilt injects members before onCreate body for @HiltAndroidApp.
         localeController.applyStored()
+        com.example.wcc_companion_app.ui.modules.ModuleText.install(
+            com.example.wcc_companion_app.ui.modules.ModuleText.ContextResolver(this) { localeController.current().tag })   // CA-17
         com.example.wcc_companion_app.ui.components.WccHaptics.initFromContext(this)
     }
 

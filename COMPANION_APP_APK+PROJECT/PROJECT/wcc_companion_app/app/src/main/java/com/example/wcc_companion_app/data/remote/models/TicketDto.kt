@@ -13,5 +13,10 @@ data class TicketDto(
     val created_at: String?,
     /** When the event was closed — use for History sort (not created_at). */
     val closed_at: String? = null,
-    val closed_by: String? = null
-)
+    val closed_by: String? = null,
+    // CA-40 / web OP-69: 1 when the ticket was registered with a person in charge the People Pickers
+    // don't offer (active_tickets.pic_unlisted, served by the v1 tickets' SELECT *).
+    val pic_unlisted: Int? = null
+) {
+    val picUnlisted: Boolean get() = pic_unlisted == 1
+}

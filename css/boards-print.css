@@ -1,0 +1,35 @@
+/* Boards (DR-02) - the printout (_boards/print.php): a plain white document, readable in black and white - the state is a
+   word in every row, the colour only a tint. The page margins and "page N of M" are set by the page itself (@page). */
+
+* { box-sizing: border-box; }
+html, body { background: #fff; color: #111; }
+body.brdp { margin: 0; font: 10.5pt/1.4 system-ui, "Segoe UI", Roboto, Arial, sans-serif; }
+.brdp-bar { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; padding: 10px 16px; background: #eef2f7; border-bottom: 1px solid #c9d2de; }
+.brdp-bar a { color: #1d4ed8; }
+.brdp-bar button { font: inherit; padding: 6px 14px; border-radius: 8px; border: 1px solid #1d4ed8; background: #1d4ed8; color: #fff; cursor: pointer; }
+.brdp-bar span { color: #555; font-size: 0.9em; }
+.brdp-sheet { max-width: 1180px; margin: 0 auto; padding: 18px 16px 32px; }
+.brdp-head h1 { margin: 0; font-size: 18pt; }
+.brdp-code { font: 600 11pt ui-monospace, Consolas, monospace; color: #555; margin-inline-start: 8px; }
+.brdp-head p { margin: 4px 0; color: #333; }
+.brdp-figs b { font-size: 13pt; }
+.brdp-filter { font-style: italic; color: #555; }
+.brdp-table { width: 100%; border-collapse: collapse; margin-top: 12px; }
+.brdp-table th, .brdp-table td { border: 1px solid #c9d2de; padding: 5px 7px; text-align: start; vertical-align: top; }
+.brdp-table th { background: #f1f4f8; font-size: 9pt; text-transform: uppercase; letter-spacing: 0.03em; }
+.brdp-table thead { display: table-header-group; }   /* the header repeats on every printed page */
+.brdp-table tr { break-inside: avoid; }
+.brdp-table tr.is-done td { background: #f0faf4; }
+.brdp-table tr.is-in_progress td { background: #fff8e6; }
+.brdp-table tr.is-parked td { color: #666; }
+.brdp-table tr.is-overdue td:nth-child(5) { color: #b91c1c; font-weight: 600; }
+.brdp-mono { font-family: ui-monospace, Consolas, monospace; white-space: nowrap; }
+.brdp-area { display: inline-block; margin-inline-start: 6px; padding: 0 6px; border: 1px solid #c9d2de; border-radius: 8px; font-size: 8.5pt; color: #444; }
+.brdp-notes { margin-top: 4px; color: #333; font-size: 9.5pt; white-space: normal; }
+.brdp-tasks { margin: 4px 0 0; padding-inline-start: 4px; list-style: none; font-size: 9.5pt; }
+.brdp-meta { margin-top: 14px; color: #555; font-size: 9pt; }
+@media print {
+    .brdp-bar { display: none; }
+    .brdp-sheet { max-width: none; padding: 0; }
+    .brdp-table tr.is-done td, .brdp-table tr.is-in_progress td { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+}

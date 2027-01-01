@@ -104,4 +104,4 @@ local.properties
 /base_bak/
 *.rar
 # ...but the shipped companion APK is deliberately tracked (git add -f).
-!COMPANION_APP_APK+PROJECT/WCC-Companion-OB1.0.0.apk
+!COMPANION_APP_APK+PROJECT/WCC-Companion-OB*.apk

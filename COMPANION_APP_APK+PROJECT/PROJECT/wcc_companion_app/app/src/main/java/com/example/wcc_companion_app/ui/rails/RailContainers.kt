@@ -141,14 +141,18 @@ fun TicketRailContainer(
     isFocused: Boolean,
     onTakeover: (TicketDto) -> Unit,
     onCloseout: (TicketDto) -> Unit,
-    onHold: (TicketDto) -> Unit
+    onHold: (TicketDto) -> Unit,
+    canCloseout: Boolean = true,
+    canHold: Boolean = true,
 ) {
     TicketMmmItem(
         ticket = ticket,
         isFocused = isFocused,
         onTakeover = onTakeover,
         onCloseout = onCloseout,
-        onHold = onHold
+        onHold = onHold,
+        canCloseout = canCloseout,
+        canHold = canHold,
     )
 }
 
@@ -180,9 +184,12 @@ fun EquipmentRailContainer(
 fun ToolingRailContainer(
     tooling: ToolingDto?,
     isFocused: Boolean,
-    onOpen: (ToolingDto) -> Unit = {}
+    onOpen: (ToolingDto) -> Unit = {},
+    registryMissing: Boolean = false,
+    /** CA-73: "Scan a tool" (null: no Scan button) */
+    onScan: (() -> Unit)? = null,
 ) {
-    ToolingMmmItem(isFocused = isFocused, tooling = tooling, onOpen = onOpen)
+    ToolingMmmItem(isFocused = isFocused, tooling = tooling, onOpen = onOpen, registryMissing = registryMissing, onScan = onScan)
 }
 
 @Composable

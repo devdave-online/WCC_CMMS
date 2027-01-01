@@ -28,6 +28,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size as GeomSize
@@ -61,7 +62,7 @@ fun ScannerScreen(
     onClose: () -> Unit,
     statusMessage: String? = null,
     isLookingUp: Boolean = false,
-    title: String = "Scan QR or DataMatrix"
+    title: String = com.example.wcc_companion_app.ui.modules.ModuleText.s(com.example.wcc_companion_app.R.string.ui_search_scan_qr)
 ) {
     com.example.wcc_companion_app.ui.components.KeepScreenOn()
     val context = LocalContext.current
@@ -105,10 +106,20 @@ fun ScannerScreen(
     ) {
         if (hasPermission) {
             val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
+            // CA-08: the camera is bound to the activity, so it ran on after Close until the app left the
+            // screen. Closing unbinds it (after any bind still waiting for the provider: same future, same thread).
             DisposableEffect(Unit) {
-                onDispose { analysisExecutor.shutdown() }
+                onDispose {
+                    analysisExecutor.shutdown()
+                    val providerFuture = ProcessCameraProvider.getInstance(context)
+                    providerFuture.addListener({ providerFuture.get().unbindAll() }, ContextCompat.getMainExecutor(context))
+                }
             }
 
+            // Rebuilt when the orientation changes: the camera is bound with the display rotation of
+            // the moment. Rotation used to recreate the whole activity; since CA-23 it doesn't (the
+            // manifest handles it, so open screens survive), so the camera has to rebind itself.
+            androidx.compose.runtime.key(isLandscape) {
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
@@ -129,7 +140,10 @@ fun ScannerScreen(
                         val options = BarcodeScannerOptions.Builder()
                             .setBarcodeFormats(
                                 Barcode.FORMAT_QR_CODE,
-                                Barcode.FORMAT_DATA_MATRIX
+                                Barcode.FORMAT_DATA_MATRIX,
+                                // CA-74 (10 Dec): the web prints tool labels as Code 128 by default (_eam/label_lib.php
+                                // tooling_label_symbology: code128 | qrcode | datamatrix) - a real tool label never read
+                                Barcode.FORMAT_CODE_128
                             )
                             .build()
                         val scanner = BarcodeScanning.getClient(options)
@@ -178,10 +192,12 @@ fun ScannerScreen(
                     previewView
                 }
             )
+            }
 
             val reticleW = if (isLandscape) 320.dp else 248.dp
             val reticleH = if (isLandscape) 168.dp else 248.dp
-            val pulseAlpha = pulse.value
+            // CA-28: the pulse is read only while drawing (it used to be read here, recomposing the
+            // whole scanner screen every frame with the camera running)
 
             Box(
                 modifier = Modifier
@@ -190,17 +206,25 @@ fun ScannerScreen(
                     .offset(y = if (isLandscape) 0.dp else (-40).dp)
                     .size(width = reticleW, height = reticleH)
             ) {
-                // Soft outer glow ring
+                // Soft outer glow ring (the 1 dp rounded border, drawn inside the bounds as .border did)
                 Box(
                     modifier = Modifier
                         .matchParentSize()
-                        .border(
-                            BorderStroke(1.dp, primary.copy(alpha = 0.22f * pulseAlpha)),
-                            RoundedCornerShape(22.dp)
-                        )
+                        .drawBehind {
+                            val bw = 1.dp.toPx()
+                            val cr = 22.dp.toPx() - bw / 2f
+                            drawRoundRect(
+                                color = primary.copy(alpha = 0.22f * pulse.value),
+                                topLeft = Offset(bw / 2f, bw / 2f),
+                                size = GeomSize(size.width - bw, size.height - bw),
+                                cornerRadius = CornerRadius(cr, cr),
+                                style = Stroke(width = bw)
+                            )
+                        }
                 )
                 // Corner-bracket reticle (premium industrial scanner look)
                 Canvas(modifier = Modifier.fillMaxSize()) {
+                    val pulseAlpha = pulse.value
                     val stroke = 4.dp.toPx()
                     val arm = minOf(size.width, size.height) * 0.18f
                     val inset = 2.dp.toPx()
@@ -266,14 +290,16 @@ fun ScannerScreen(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    "Camera permission is needed to scan QR / DataMatrix tags.",
+                    com.example.wcc_companion_app.ui.modules.ModuleText.s(com.example.wcc_companion_app.R.string.ui_scan_camera_needed),
                     color = Color.White,
                     textAlign = TextAlign.Center
                 )
                 Spacer(modifier = Modifier.height(16.dp))
-                Button(onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) }) {
-                    Text("Grant camera access")
-                }
+                com.example.wcc_companion_app.ui.components.WccPrimaryButton(
+                    label = com.example.wcc_companion_app.ui.modules.ModuleText.s(com.example.wcc_companion_app.R.string.ui_scan_grant_camera),
+                    onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) },
+                    height = 52.dp,
+                )
             }
         }
 
@@ -313,16 +339,17 @@ fun ScannerScreen(
                 }
                 Spacer(modifier = Modifier.height(12.dp))
             }
+            // over the camera picture: a dark pill with a light ring, the app's glass reads badly on a live image
             OutlinedButton(
                 onClick = onClose,
                 modifier = Modifier
-                    .height(48.dp)
-                    .defaultMinSize(minWidth = 120.dp),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                    .height(52.dp)
+                    .defaultMinSize(minWidth = 140.dp),
+                colors = ButtonDefaults.outlinedButtonColors(containerColor = Color.Black.copy(alpha = 0.55f), contentColor = Color.White),
                 border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)),
-                shape = RoundedCornerShape(14.dp)
+                shape = RoundedCornerShape(50)
             ) {
-                Text("Close", fontWeight = FontWeight.Bold)
+                Text(com.example.wcc_companion_app.ui.modules.ModuleText.s(com.example.wcc_companion_app.R.string.outbox_close), style = com.example.wcc_companion_app.ui.theme.LocalWccType.current.button)
             }
         }
 

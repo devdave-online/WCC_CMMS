@@ -3,6 +3,7 @@ package com.example.wcc_companion_app.ui.components
 import android.content.res.Configuration
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -13,9 +14,9 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -31,7 +32,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.wcc_companion_app.R
+import com.example.wcc_companion_app.ui.modules.ModuleText
+import com.example.wcc_companion_app.ui.theme.LocalWccGlass
+import com.example.wcc_companion_app.ui.theme.LocalWccType
 import com.example.wcc_companion_app.ui.theme.WccTokens
+import com.example.wcc_companion_app.ui.theme.glassControl
 
 data class RailFilterChip(
     val id: String,
@@ -48,6 +54,7 @@ enum class RailFilterDomain {
  * Compact search pill — sits under the shrinked MMM category icons, above the cards.
  * Layout padding is owned by [MmmLayout]; this composable is only the control itself.
  * Tap opens [RailFilterSheet] for content-aware criteria.
+ * CA-27: a glass pill; the accent ring and the "12/322" count show while a filter is on.
  */
 @Composable
 fun RailFilterStrip(
@@ -62,22 +69,27 @@ fun RailFilterStrip(
 ) {
     val isLandscape =
         LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val glass = LocalWccGlass.current
+    val type = LocalWccType.current
+    val primary = MaterialTheme.colorScheme.primary
     val active = query.isNotBlank() || chipId != null
-    val hint = when (domain) {
-        RailFilterDomain.EQUIPMENT -> "Search equipment…"
-        RailFilterDomain.TOOLINGS -> "Search tooling…"
-        RailFilterDomain.INVENTORY -> "Search parts…"
-    }
+    val hint = ModuleText.s(when (domain) {
+        RailFilterDomain.EQUIPMENT -> R.string.ui_filter_search_equipment
+        RailFilterDomain.TOOLINGS -> R.string.ui_filter_search_tooling
+        RailFilterDomain.INVENTORY -> R.string.ui_filter_search_parts
+    })
     val summary = buildString {
-        if (query.isNotBlank()) append("“$query”")
+        if (query.isNotBlank()) append(ModuleText.s(R.string.ui_filter_query, query))
         if (chipId != null) {
             if (isNotEmpty()) append(" · ")
             append(chipId.uppercase())
         }
         if (isEmpty()) append(hint)
     }
+    val shape = RoundedCornerShape(50)
+    val interaction = remember { MutableInteractionSource() }
 
-    Surface(
+    Row(
         modifier = modifier
             .then(
                 if (isLandscape) Modifier
@@ -87,75 +99,45 @@ fun RailFilterStrip(
                     .fillMaxWidth()
                     .padding(horizontal = WccTokens.space2xl) // 24 dp — M3 side margin
             )
-            .clickable(
-                indication = null,
-                interactionSource = remember { MutableInteractionSource() },
-                onClick = onOpenSetup
-            ),
-        // M3 SearchBar height = 56 dp; full-width with 16 dp side margins (8 dp grid)
-        shape = RoundedCornerShape(WccTokens.radiusXl),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
-        border = BorderStroke(
-            WccTokens.borderThin,
-            MaterialTheme.colorScheme.primary.copy(alpha = if (active) 0.5f else 0.28f)
-        ),
-        shadowElevation = 0.dp
+            .pressScale(interaction)
+            .height(WccTokens.searchBarHeight)
+            .glassControl(glass, shape)
+            .then(if (active) Modifier.border(1.dp, primary.copy(alpha = 0.55f), shape) else Modifier)
+            .clickable(indication = null, interactionSource = interaction, onClick = onOpenSetup)
+            .padding(start = WccTokens.spaceLg, end = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(WccTokens.spaceMd)
     ) {
-        Row(
-            modifier = Modifier
-                .height(WccTokens.searchBarHeight)
-                .defaultMinSize(minHeight = WccTokens.touchMin)
-                .padding(horizontal = WccTokens.spaceLg),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(WccTokens.spaceMd)
-        ) {
-            Icon(
-                Icons.Default.Search,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(24.dp)
-            )
-            Text(
-                summary,
-                modifier = Modifier.weight(1f),
-                fontSize = 15.sp,
-                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (active) 0.9f else 0.5f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                if (!active || matchCount == totalCount) "$totalCount"
-                else "$matchCount/$totalCount",
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Black,
-                color = MaterialTheme.colorScheme.primary
-            )
-            if (active) {
-                Box(
-                    modifier = Modifier
-                        .size(WccTokens.touchMin)
-                        .clickable(
-                            indication = null,
-                            interactionSource = remember { MutableInteractionSource() },
-                            onClick = onClear
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        Icons.Default.Close,
-                        contentDescription = "Clear filter",
-                        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            } else {
-                Icon(
-                    Icons.Default.Tune,
-                    contentDescription = "Open filter",
-                    tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
-                    modifier = Modifier.size(22.dp)
-                )
+        Icon(Icons.Rounded.Search, contentDescription = null, tint = if (active) primary else glass.text2, modifier = Modifier.size(22.dp))
+        Text(
+            summary,
+            modifier = Modifier.weight(1f),
+            style = type.body,
+            color = if (active) glass.text else glass.text3,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            if (!active || matchCount == totalCount) "$totalCount" else "$matchCount/$totalCount",
+            style = type.chip,
+            color = if (active) primary else glass.text2,
+        )
+        if (active) {
+            Box(
+                modifier = Modifier
+                    .size(WccTokens.touchMin)
+                    .clickable(
+                        indication = null,
+                        interactionSource = remember { MutableInteractionSource() },
+                        onClick = onClear
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Rounded.Close, contentDescription = ModuleText.s(R.string.ui_filter_cd_clear), tint = glass.text2, modifier = Modifier.size(20.dp))
+            }
+        } else {
+            Box(Modifier.size(WccTokens.touchMin), contentAlignment = Alignment.Center) {
+                Icon(Icons.Rounded.Tune, contentDescription = ModuleText.s(R.string.ui_filter_cd_open), tint = glass.text2, modifier = Modifier.size(22.dp))
             }
         }
     }
@@ -180,41 +162,30 @@ fun RailFilterSheet(
 ) {
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
-    val title = when (domain) {
-        RailFilterDomain.EQUIPMENT -> "Filter equipment"
-        RailFilterDomain.TOOLINGS -> "Filter tooling"
-        RailFilterDomain.INVENTORY -> "Filter parts"
-    }
-    val placeholder = when (domain) {
-        RailFilterDomain.EQUIPMENT -> "Asset tag, name, line, plant, OEM…"
-        RailFilterDomain.TOOLINGS -> "Tooling name, code, barcode…"
-        RailFilterDomain.INVENTORY -> "Part name, internal code, bin…"
-    }
-    val helper = when (domain) {
-        RailFilterDomain.EQUIPMENT ->
-            "Only searches machines in this rail — not parts or work orders."
-        RailFilterDomain.TOOLINGS ->
-            "Only tooling registry fields — not equipment or inventory."
-        RailFilterDomain.INVENTORY ->
-            "Only spare parts & stock — not machines or tickets."
-    }
+    val glass = LocalWccGlass.current
+    val type = LocalWccType.current
+    val primary = MaterialTheme.colorScheme.primary
+    val title = ModuleText.s(when (domain) {
+        RailFilterDomain.EQUIPMENT -> R.string.ui_filter_title_equipment
+        RailFilterDomain.TOOLINGS -> R.string.ui_filter_title_tooling
+        RailFilterDomain.INVENTORY -> R.string.ui_filter_title_parts
+    })
+    val placeholder = ModuleText.s(when (domain) {
+        RailFilterDomain.EQUIPMENT -> R.string.ui_filter_hint_equipment
+        RailFilterDomain.TOOLINGS -> R.string.ui_filter_hint_tooling
+        RailFilterDomain.INVENTORY -> R.string.ui_filter_hint_parts
+    })
+    val helper = ModuleText.s(when (domain) {
+        RailFilterDomain.EQUIPMENT -> R.string.ui_filter_helper_equipment
+        RailFilterDomain.TOOLINGS -> R.string.ui_filter_helper_tooling
+        RailFilterDomain.INVENTORY -> R.string.ui_filter_helper_parts
+    })
 
     // Shared modal shell: full-bleed dark scrim (orbiter not readable underneath),
     // content-sized sheet (no empty voids).
     WccDetailModal(onDismiss = onDismiss) {
-        Text(
-            title,
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Black,
-            color = MaterialTheme.colorScheme.primary
-        )
-        Text(
-            helper,
-            fontSize = 12.sp,
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
-            lineHeight = 16.sp,
-            modifier = Modifier.padding(top = 4.dp, bottom = 4.dp)
-        )
+        WccDetailHeader(eyebrow = ModuleText.s(R.string.ui_filter_eyebrow), title = title, subtitle = null)
+        Text(helper, style = type.small, color = glass.text2, modifier = Modifier.padding(top = 10.dp, bottom = 4.dp))
 
         OutlinedTextField(
             value = query,
@@ -223,18 +194,24 @@ fun RailFilterSheet(
                 .fillMaxWidth()
                 .padding(top = 8.dp),
             singleLine = true,
-            shape = RoundedCornerShape(14.dp),
-            placeholder = { Text(placeholder, fontSize = 13.sp) },
+            shape = RoundedCornerShape(50),
+            placeholder = { Text(placeholder, style = type.body) },
             leadingIcon = {
-                Icon(Icons.Default.Search, contentDescription = null)
+                Icon(Icons.Rounded.Search, contentDescription = null)
             },
             trailingIcon = {
                 if (query.isNotEmpty()) {
                     IconButton(onClick = { onQueryChange("") }) {
-                        Icon(Icons.Default.Close, contentDescription = "Clear")
+                        Icon(Icons.Rounded.Close, contentDescription = ModuleText.s(R.string.ui_filter_clear))
                     }
                 }
             },
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = glass.control,
+                unfocusedContainerColor = glass.control,
+                unfocusedBorderColor = glass.hairline,
+                focusedBorderColor = primary,
+            ),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(
                 onDone = {
@@ -246,16 +223,13 @@ fun RailFilterSheet(
         )
 
         if (chips.isNotEmpty()) {
-            Text(
-                when (domain) {
-                    RailFilterDomain.EQUIPMENT -> "Criticality"
-                    RailFilterDomain.INVENTORY -> "Stock health"
-                    else -> "Filters"
-                },
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Black,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(top = 12.dp, bottom = 6.dp)
+            WccEyebrow(
+                ModuleText.s(when (domain) {
+                    RailFilterDomain.EQUIPMENT -> R.string.ui_filter_group_criticality
+                    RailFilterDomain.INVENTORY -> R.string.ui_filter_group_stock_health
+                    else -> R.string.ui_filter_group_filters
+                }),
+                modifier = Modifier.padding(top = 16.dp, bottom = 8.dp)
             )
             Row(
                 modifier = Modifier
@@ -265,73 +239,68 @@ fun RailFilterSheet(
             ) {
                 chips.forEach { chip ->
                     val selected = chipId == chip.id
-                    FilterChip(
-                        selected = selected,
-                        onClick = {
-                            onChipSelect(if (selected) null else chip.id)
-                        },
-                        label = {
-                            Text(
-                                chip.label,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 12.sp
+                    val shape = RoundedCornerShape(50)
+                    val interaction = remember { MutableInteractionSource() }
+                    Box(
+                        modifier = Modifier
+                            .height(40.dp)
+                            .pressScale(interaction)
+                            .then(
+                                if (selected) Modifier
+                                    .background(primary.copy(alpha = if (glass.isDark) 0.28f else 0.14f), shape)
+                                    .border(1.dp, primary.copy(alpha = 0.6f), shape)
+                                else Modifier.glassControl(glass, shape, hairline = true)
                             )
-                        },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor =
-                                MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
-                            selectedLabelColor = MaterialTheme.colorScheme.primary
-                        )
-                    )
+                            .clickable(interaction, indication = null) { onChipSelect(if (selected) null else chip.id) }
+                            .padding(horizontal = 16.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(chip.label, style = type.chip, color = if (selected) glass.text else glass.text2, maxLines = 1)
+                    }
                 }
             }
         }
 
         Text(
             if (query.isBlank() && chipId == null) {
-                "No filter — showing all $totalCount"
+                ModuleText.s(R.string.ui_filter_none, totalCount)
             } else {
-                "$matchCount of $totalCount match"
+                ModuleText.s(R.string.ui_filter_match, matchCount, totalCount)
             },
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-            modifier = Modifier.padding(top = 12.dp, bottom = 8.dp)
+            style = type.small,
+            color = glass.text2,
+            modifier = Modifier.padding(top = 14.dp, bottom = 10.dp)
         )
 
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            OutlinedButton(
-                onClick = {
-                    onQueryChange("")
-                    onChipSelect(null)
-                },
+            val clearInteraction = remember { MutableInteractionSource() }
+            Box(
                 modifier = Modifier
                     .weight(1f)
-                    .height(WccTokens.touchMin),
-                shape = RoundedCornerShape(14.dp)
+                    .height(52.dp)
+                    .pressScale(clearInteraction)
+                    .glassControl(glass, RoundedCornerShape(50), hairline = true)
+                    .clickable(clearInteraction, indication = null) {
+                        onQueryChange("")
+                        onChipSelect(null)
+                    },
+                contentAlignment = Alignment.Center
             ) {
-                Text("Clear", fontWeight = FontWeight.Bold)
+                Text(ModuleText.s(R.string.ui_filter_clear), style = type.button, color = glass.text)
             }
-            Button(
+            WccPrimaryButton(
+                label = ModuleText.s(R.string.ui_filter_apply),
                 onClick = {
                     focus.clearFocus()
                     keyboard?.hide()
                     onApply()
                 },
-                modifier = Modifier
-                    .weight(1.15f)
-                    .height(WccTokens.touchMin),
-                shape = RoundedCornerShape(14.dp)
-            ) {
-                Text(
-                    "Apply",
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1
-                )
-            }
+                modifier = Modifier.weight(1.15f),
+                height = 52.dp
+            )
         }
     }
 }

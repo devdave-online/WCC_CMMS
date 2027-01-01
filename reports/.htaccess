@@ -1,0 +1,8 @@
+# OB1.5.0 - generated reports are personal data.
+#
+# Until 2026-09-06 Apache served these directly and 692 real maintenance reports were
+# anonymously downloadable: badge numbers, full names, fault descriptions and individual
+# response times. Filenames are date+time stamps, so "unlisted" was never protection.
+#
+# Delivery now goes through /api/report.php, which requires view_history.
+Require all denied

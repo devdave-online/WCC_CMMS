@@ -1,34 +1,44 @@
 package com.example.wcc_companion_app.ui.tickets
 
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.systemBars
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.*
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.hilt.navigation.compose.hiltViewModel
+import com.example.wcc_companion_app.R
 import com.example.wcc_companion_app.data.remote.models.HoldRequestDto
 import com.example.wcc_companion_app.data.remote.models.TicketDto
-import com.example.wcc_companion_app.ui.theme.WccPrimary
+import com.example.wcc_companion_app.data.repository.TicketHoldRules
+import com.example.wcc_companion_app.ui.components.WccDetailHeader
+import com.example.wcc_companion_app.ui.components.WccFormDropdown
+import com.example.wcc_companion_app.ui.components.WccFormError
+import com.example.wcc_companion_app.ui.components.WccPrimaryButton
+import com.example.wcc_companion_app.ui.modules.ModuleText
+import com.example.wcc_companion_app.ui.ppr.WbSheet
+import com.example.wcc_companion_app.ui.ppr.wbFieldColors
 
-@OptIn(ExperimentalMaterial3Api::class)
+/** The hold reason in the app's language; the server keeps getting its exact English value (CA-38). */
+internal fun holdReasonLabel(wire: String): String = when (wire) {
+    "Waiting for Parts" -> ModuleText.s(R.string.ui_tkt_reason_parts)
+    "Waiting for External Vendor" -> ModuleText.s(R.string.ui_tkt_reason_vendor)
+    "Waiting for Production Clearance" -> ModuleText.s(R.string.ui_tkt_reason_clearance)
+    "End of Shift / Handover" -> ModuleText.s(R.string.ui_tkt_reason_shift)
+    "Other" -> ModuleText.s(R.string.ui_tkt_other)
+    else -> wire
+}
+
+/** Why the explanation would be refused, in the app's language (TicketHoldRules decides, as the server does). */
+internal fun holdExplanationProblem(text: String): String? {
+    if (TicketHoldRules.explanationProblem(text) == null) return null
+    val t = text.trim()
+    return if (t.isEmpty()) ModuleText.s(R.string.ui_tkt_err_explanation_required)
+    else ModuleText.s(R.string.ui_tkt_err_explanation_long, TicketHoldRules.EXPLANATION_MAX, t.codePointCount(0, t.length))
+}
+
 @Composable
 fun TicketHoldScreen(
     ticket: TicketDto,
@@ -37,140 +47,71 @@ fun TicketHoldScreen(
     viewModel: TicketViewModel = hiltViewModel()
 ) {
     com.example.wcc_companion_app.ui.components.KeepScreenOn()
-    var reasonExpanded by remember { mutableStateOf(false) }
-    val reasons = listOf(
-        "Waiting for Parts",
-        "Waiting for External Vendor",
-        "Waiting for Production Clearance",
-        "End of Shift / Handover",
-        "Other"
-    )
-    var reason by remember { mutableStateOf(reasons[0]) }
-    var explanation by remember { mutableStateOf("") }
+    // CA-38: the server's exact reasons (anything else is refused with 422)
+    val reasons = TicketHoldRules.REASONS
+    // a ticket already on hold: the same form changes its reason (the server answers reason_update)
+    val alreadyHeld = ticket.status.equals("HOLD", ignoreCase = true)
+    // CA-89: kept if Android kills the app while it is in the background
+    var reason by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(reasons[0]) }
+    var explanation by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
     var isSubmitting by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
+    // CA-38: at most 1000 characters, as the server counts them
+    val count = explanation.trim().let { it.codePointCount(0, it.length) }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth(0.9f)
-                .fillMaxHeight(0.95f)
-                .windowInsetsPadding(WindowInsets.systemBars)
-                .padding(16.dp)
-                .imePadding(),
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
-            tonalElevation = 8.dp
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(24.dp)
-                    .verticalScroll(rememberScrollState())
-            ) {
-                Text(
-                    text = "Put Ticket on Hold",
-                    style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = WccPrimary
-                )
-                Text(
-                    text = "Ticket: ${ticket.ticket_id}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
-                )
-                
-                Spacer(modifier = Modifier.height(16.dp))
-
-                ExposedDropdownMenuBox(
-                    expanded = reasonExpanded,
-                    onExpandedChange = { reasonExpanded = it }
-                ) {
-                    OutlinedTextField(
-                        value = reason,
-                        onValueChange = {},
-                        readOnly = true,
-                        label = { Text("Reason for Hold") },
-                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = reasonExpanded) },
-                        colors = ExposedDropdownMenuDefaults.outlinedTextFieldColors(),
-                        modifier = Modifier.fillMaxWidth().menuAnchor()
-                    )
-                    ExposedDropdownMenu(
-                        expanded = reasonExpanded,
-                        onDismissRequest = { reasonExpanded = false }
-                    ) {
-                        reasons.forEach { selectionOption ->
-                            DropdownMenuItem(
-                                text = { Text(selectionOption) },
-                                onClick = {
-                                    reason = selectionOption
-                                    reasonExpanded = false
-                                }
-                            )
-                        }
-                    }
+    // content-sized: two fields don't need a screen-tall sheet
+    WbSheet(onDismiss = onDismiss) {
+        WccDetailHeader(
+            eyebrow = ticket.ticket_id,
+            title = ModuleText.s(if (alreadyHeld) R.string.ui_tkt_hold_change else R.string.ui_tkt_hold_put),
+            subtitle = null,
+        )
+        WccFormDropdown(
+            label = ModuleText.s(R.string.ui_tkt_hold_reason),
+            value = holdReasonLabel(reason),
+            options = reasons.map { it to holdReasonLabel(it) },
+            onPick = { reason = it },
+        )
+        OutlinedTextField(
+            value = explanation,
+            onValueChange = { explanation = it; errorText = null },
+            label = { Text(ModuleText.s(R.string.ui_tkt_hold_explanation)) },
+            supportingText = { Text("$count / ${TicketHoldRules.EXPLANATION_MAX}") },
+            isError = count > TicketHoldRules.EXPLANATION_MAX,
+            shape = RoundedCornerShape(16.dp),
+            colors = wbFieldColors(),
+            modifier = Modifier.fillMaxWidth(),
+            minLines = 4
+        )
+        errorText?.let { WccFormError(it) }
+        WccPrimaryButton(
+            label = ModuleText.s(R.string.ui_tkt_hold_confirm),
+            onClick = {
+                holdExplanationProblem(explanation)?.let {
+                    errorText = it
+                    return@WccPrimaryButton
                 }
-                
-                Spacer(modifier = Modifier.height(12.dp))
-
-                OutlinedTextField(
-                    value = explanation,
-                    onValueChange = { explanation = it; errorText = null },
-                    label = { Text("Explanation / Comments") },
-                    modifier = Modifier.fillMaxWidth(),
-                    minLines = 4
-                )
-
-                errorText?.let {
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text(it, color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold)
-                }
-
-                Spacer(modifier = Modifier.height(24.dp))
-
-                Button(
-                    onClick = {
-                        if (explanation.isBlank()) {
-                            errorText = "Explanation is required."
-                            return@Button
-                        }
-                        isSubmitting = true
-                        errorText = null
-                        viewModel.submitHold(
-                            HoldRequestDto(
-                                ticket_id = ticket.ticket_id,
-                                reason = reason,
-                                explanation = explanation
-                            ),
-                            onComplete = {
-                                isSubmitting = false
-                                onComplete()
-                            },
-                            onError = { msg ->
-                                isSubmitting = false
-                                errorText = msg
-                            }
-                        )
+                isSubmitting = true
+                errorText = null
+                viewModel.submitHold(
+                    HoldRequestDto(
+                        ticket_id = ticket.ticket_id,
+                        reason = reason,
+                        explanation = explanation.trim()
+                    ),
+                    onComplete = {
+                        isSubmitting = false
+                        onComplete()
                     },
-                    enabled = !isSubmitting,
-                    modifier = Modifier.fillMaxWidth().height(64.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = WccPrimary)
-                ) {
-                    if (isSubmitting) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(22.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onPrimary
-                        )
-                    } else {
-                        Text("Confirm HOLD Status", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    onError = { msg ->
+                        isSubmitting = false
+                        errorText = msg
                     }
-                }
-            }
-        }
+                )
+            },
+            enabled = !isSubmitting,
+            loading = isSubmitting,
+            modifier = Modifier.padding(top = 6.dp)
+        )
     }
 }

@@ -1,0 +1,135 @@
+/* PPR Scheduling (_ppr/schedule.php) and the landing's "today" strip - on the CMMS tokens of css/global.css and the PCM
+   components of css/pcm.css. Every state carries a glyph and a word, never colour alone; logical properties for RTL. */
+
+.ppr-sub { display: block; color: var(--text-muted); font-size: 0.85em; }
+.ppr-num { font-variant-numeric: tabular-nums; white-space: nowrap; unicode-bidi: plaintext; }
+.ppr-sch-hint { color: var(--text-muted); margin: 0 0 var(--space-4); font-size: 0.92em; }
+
+/* ------------------------------------------------------------------ chips: workshop filter, shift picker */
+.ppr-sch-chips { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: var(--space-4); }
+.ppr-sch-chips-label { color: var(--text-muted); font-size: 0.85em; font-weight: 600; margin-inline-end: 4px; }
+.ppr-sch-chip {
+    display: inline-flex; align-items: baseline; gap: 6px; padding: 5px 12px; border-radius: var(--radius-full, 999px);
+    border: 1px solid var(--btn-border, var(--panel-border)); background: var(--btn-bg, var(--panel-bg)); color: var(--text-primary);
+    text-decoration: none; font-size: 0.9em;
+}
+.ppr-sch-chip .ppr-sub { display: inline; }
+.ppr-sch-chip:hover, .ppr-sch-chip:focus-visible { border-color: var(--btn-hover-border); background: var(--btn-hover-bg); }
+.ppr-sch-chip.is-on { border-color: var(--text-accent); color: var(--text-accent); font-weight: 600; box-shadow: inset 0 0 0 1px var(--text-accent); }
+
+/* ------------------------------------------------------------------ month calendar */
+.ppr-cal-nav { display: flex; align-items: center; gap: 10px; margin-bottom: var(--space-4); flex-wrap: wrap; }
+.ppr-cal-nav h2 { margin: 0; min-width: 11em; text-align: center; }
+.ppr-cal { width: 100%; border-collapse: separate; border-spacing: 4px; table-layout: fixed; }
+.ppr-cal th { font-size: 0.8em; font-weight: 600; color: var(--text-muted); text-align: center; padding: 2px 0; }
+.ppr-cal th abbr { text-decoration: none; }
+.ppr-cal td { padding: 0; vertical-align: top; }
+.ppr-cal-pad { background: transparent; }
+.ppr-cal-day {
+    display: flex; flex-direction: column; gap: 2px; min-height: 84px; padding: 6px 8px; box-sizing: border-box;
+    border: 1px solid var(--panel-border); border-inline-start-width: 4px; border-radius: 8px;
+    background: var(--panel-bg); color: var(--text-primary); text-decoration: none; font-size: 0.85em;
+}
+.ppr-cal-day:hover, .ppr-cal-day:focus-visible { background: var(--btn-hover-bg); border-color: var(--btn-hover-border); outline: none; }
+.ppr-cal-day:focus-visible { box-shadow: 0 0 0 2px var(--focus-ring, var(--text-accent)); }
+.ppr-cal-num { font-weight: 700; font-size: 1.1em; font-variant-numeric: tabular-nums; }
+.ppr-cal-state { display: inline-flex; gap: 5px; align-items: baseline; font-weight: 600; }
+.ppr-cal-ico { font-weight: 700; width: 1.1em; text-align: center; display: inline-block; }
+.ppr-cal-count, .ppr-cal-outcome { color: var(--text-muted); font-size: 0.92em; unicode-bidi: plaintext; }
+.ppr-cal-day.is-planned { border-inline-start-color: var(--success); }
+.ppr-cal-day.is-planned .ppr-cal-state { color: var(--success); }
+.ppr-cal-day.is-partly { border-inline-start-color: var(--warning); }
+.ppr-cal-day.is-partly .ppr-cal-state { color: var(--warning); }
+.ppr-cal-day.is-none { border-inline-start-color: var(--panel-border); border-inline-start-style: dashed; }
+.ppr-cal-day.is-none .ppr-cal-state { color: var(--text-secondary); }
+.ppr-cal-day.is-past { opacity: 0.78; border-inline-start-color: var(--text-muted); }
+.ppr-cal-day.is-past .ppr-cal-state { color: var(--text-muted); }
+.ppr-cal-day.is-today .ppr-cal-num { color: var(--text-accent); text-decoration: underline; text-underline-offset: 3px; }
+.ppr-cal-day.is-selected { border-color: var(--text-accent); box-shadow: inset 0 0 0 1px var(--text-accent); opacity: 1; }
+
+.ppr-cal-legend { list-style: none; margin: var(--space-4) 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px 22px; color: var(--text-secondary); font-size: 0.88em; }
+.ppr-cal-legend li { display: inline-flex; gap: 6px; align-items: baseline; }
+.ppr-cal-legend li span:last-child { color: var(--text-muted); }
+.ppr-cal-legend .is-planned .ppr-cal-ico { color: var(--success); }
+.ppr-cal-legend .is-partly .ppr-cal-ico { color: var(--warning); }
+.ppr-cal-legend .is-past .ppr-cal-ico { color: var(--text-muted); }
+
+/* ------------------------------------------------------------------ the day */
+.ppr-sch-dayhead { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; margin-bottom: var(--space-4); }
+.ppr-sch-dayhead h2 { margin: 0; }
+.ppr-sch-search input[type="search"] { min-width: 220px; }
+.ppr-sch-past { margin-top: var(--space-3); }
+
+.ppr-sch-line { border-inline-start: 4px solid var(--success); }
+.ppr-sch-line.is-off { border-inline-start: 4px dashed var(--panel-border); }
+.ppr-sch-line.is-off .ppr-sch-mix, .ppr-sch-line.is-off .ppr-sch-cuts { opacity: 0.6; }
+.ppr-sch-line[data-dirty="1"] { box-shadow: 0 0 0 1px var(--warning-border), var(--shadow-2); }
+.ppr-sch-line-head { display: flex; flex-wrap: wrap; gap: var(--space-3) var(--space-5); align-items: flex-start; justify-content: space-between; margin-bottom: var(--space-3); }
+.ppr-sch-line-name h3 { margin: 0; font-size: 1.05em; color: var(--text-primary); }
+.ppr-sch-onoff { display: inline-flex; gap: 8px; align-items: center; font-weight: 600; cursor: pointer; padding: 6px 12px;
+                 border: 1px solid var(--panel-border); border-radius: 8px; white-space: nowrap; }
+.ppr-sch-onoff input { width: 18px; height: 18px; }
+
+.ppr-sch-states { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; flex: 1 1 260px; }
+.ppr-sch-st { display: inline-flex; gap: 6px; align-items: baseline; padding: 2px 10px; border-radius: 12px; font-size: 0.8em;
+              border: 1px solid var(--panel-border); color: var(--text-secondary); background: var(--panel-bg); }
+.ppr-sch-st.is-current { border-width: 2px; }
+.ppr-sch-st.is-hit { color: var(--success); border-color: var(--success-border); background: var(--success-bg); }
+.ppr-sch-st.is-upcoming, .ppr-sch-st.is-part_hit { color: var(--text-accent); border-color: var(--panel-border); background: var(--btn-hover-bg); }
+.ppr-sch-st.is-mismatch, .ppr-sch-st.is-part_mismatch, .ppr-sch-st.is-mixed { color: var(--warning); border-color: var(--warning-border); background: var(--warning-bg); }
+.ppr-sch-st.is-unsked { color: var(--danger); border-color: var(--danger-border); background: var(--danger-bg); }
+.ppr-sch-st.is-off { border-style: dashed; color: var(--text-muted); }
+
+.ppr-sch-mix { font-size: 0.9em; }
+.ppr-sch-mix th, .ppr-sch-mix td { padding: 4px 6px; vertical-align: middle; }
+.ppr-sch-mix .ppr-sch-hourh { font-size: 0.78em; font-weight: 600; white-space: nowrap; color: var(--text-muted); text-align: center; }
+.ppr-sch-mix select { min-width: 220px; max-width: 360px; }
+.ppr-sch-mix select, .ppr-sch-mix input[type="number"], .ppr-sch-cut input {
+    padding: 5px 6px; border-radius: 6px; background: var(--input-bg); border: 1px solid var(--input-border); color: var(--text-primary); font: inherit;
+}
+.ppr-sch-qty input { width: 6.5em; }
+.ppr-sch-hour input { width: 4.6em; text-align: end; }
+.ppr-sch-first { text-align: center; }
+.ppr-sch-mix tfoot th, .ppr-sch-mix tfoot td { font-weight: 600; color: var(--text-secondary); border-top: 1px solid var(--panel-border); text-align: end; }
+.ppr-sch-mix tfoot th { text-align: start; }
+
+.ppr-sch-cuts { display: flex; flex-wrap: wrap; gap: 8px 20px; margin-top: var(--space-3); }
+.ppr-sch-cuts:empty { display: none; }
+.ppr-sch-cut { display: inline-flex; align-items: center; gap: 8px; font-size: 0.88em; color: var(--text-secondary); }
+.ppr-sch-cut input { width: 5.5em; }
+.ppr-sch-cut output { font-variant-numeric: tabular-nums; font-weight: 600; color: var(--text-accent); unicode-bidi: plaintext; }
+.ppr-sch-line-tools { margin: var(--space-3) 0 0; }
+.ppr-sch-dirty { color: var(--warning); font-size: 0.88em; font-weight: 600; }
+
+.ppr-sch-savebar {
+    position: sticky; bottom: 0; z-index: 5; display: flex; flex-wrap: wrap; gap: var(--space-3) var(--space-5); align-items: center;
+    padding: var(--space-4) var(--space-5); margin: 0 0 var(--space-6); border: 1px solid var(--panel-border); border-radius: var(--radius-xl);
+    background: var(--pcm-sticky-bg, var(--panel-bg)); box-shadow: var(--shadow-2);
+}
+.ppr-sch-also { border: 0; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; }
+.ppr-sch-also legend { float: inline-start; margin-inline-end: 10px; color: var(--text-muted); font-size: 0.88em; font-weight: 600; padding: 0; }
+.ppr-sch-also label { display: inline-flex; gap: 6px; align-items: center; }
+.ppr-sch-savebar-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-inline-start: auto; }
+.ppr-sch-error { flex: 1 1 100%; margin: 0; }
+
+.ppr-sch-outcomes { display: grid; grid-template-columns: max-content 1fr; gap: 8px 16px; margin: var(--space-4) 0 0; align-items: baseline; }
+.ppr-sch-outcomes dt { justify-self: start; }
+.ppr-sch-outcomes dd { margin: 0; color: var(--text-secondary); }
+
+/* ------------------------------------------------------------------ landing: today */
+.ppr-today .pcm-ready-item small { color: var(--text-muted); font-size: 0.85em; }
+
+@media (max-width: 760px) {
+    .ppr-cal { border-spacing: 2px; }
+    .ppr-cal-day { min-height: 54px; padding: 4px; align-items: center; text-align: center; border-inline-start-width: 1px; border-bottom-width: 4px; }
+    .ppr-cal-day.is-planned { border-bottom-color: var(--success); }
+    .ppr-cal-day.is-partly { border-bottom-color: var(--warning); }
+    .ppr-cal-day.is-none { border-bottom-style: dashed; }
+    .ppr-cal-word, .ppr-cal-count, .ppr-cal-outcome { display: none; }
+    .ppr-cal-nav h2 { min-width: 0; flex: 1 1 auto; font-size: 1em; }
+    .ppr-sch-outcomes { grid-template-columns: 1fr; }
+    .ppr-sch-savebar { padding: var(--space-3); }
+    .ppr-sch-savebar-actions { margin-inline-start: 0; }
+    .ppr-sch-search input[type="search"] { min-width: 0; flex: 1 1 160px; }
+    .ppr-sch-mix select { min-width: 160px; }
+}

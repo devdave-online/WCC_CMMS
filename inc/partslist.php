@@ -21,7 +21,7 @@
  */
 
 /**
- * Normalise any stored parts_list into [['part_id'=>int, 'qty'=>int], ...].
+ * Normalise any stored parts_list into [['part_id'=>int, 'qty'=>int, 'taken'=>int (only where less left the shelf)], ...].
  * Unparseable input yields an empty list rather than throwing — a malformed row
  * must never be able to take a page down again.
  *
@@ -59,6 +59,8 @@ function wcc_parts_list_decode(?string $json): array
             // Same part listed twice: keep one line, add the quantities.
             if (isset($out[$id])) $out[$id]['qty'] += $qty;
             else                  $out[$id] = ['part_id' => $id, 'qty' => $qty];
+            // a completed order: less left the shelf than was entered (inc/parts_consume.php)
+            if (is_array($item) && isset($item['taken'])) $out[$id]['taken'] = (int)$item['taken'];
         }
     }
     return array_values($out);

@@ -1,0 +1,17 @@
+# Process Parameters (PPCL) attachments - record photos and evidence sent by devices: NOTHING here is served.
+#
+# A file is read only through /api/ppcl/attachments.php?id=...&download=1, which checks who is asking and sends
+# the file with a fixed Content-Type, nosniff and a sandbox policy. Deny-all, not an allow-list of extensions:
+# there is no file type in this directory a browser should fetch directly. api/ppcl/attachments.php refuses to
+# store anything while this file is missing (OP-17, 2026-10-14).
+Require all denied
+Options -ExecCGI -Indexes
+<IfModule mod_php.c>
+    php_flag engine off
+</IfModule>
+<IfModule mod_php7.c>
+    php_flag engine off
+</IfModule>
+<IfModule mod_php8.c>
+    php_flag engine off
+</IfModule>

@@ -8,11 +8,13 @@ import com.example.wcc_companion_app.data.local.dao.PendingMediaDao
 import com.example.wcc_companion_app.data.local.dao.PendingOpDao
 import com.example.wcc_companion_app.data.local.dao.TicketDao
 import com.example.wcc_companion_app.data.local.dao.ToolingDao
+import com.example.wcc_companion_app.data.local.dao.WorkBlockDao
 import com.example.wcc_companion_app.data.local.dao.WorkOrderDao
 import com.example.wcc_companion_app.data.local.entity.LocalEquipmentEntity
 import com.example.wcc_companion_app.data.local.entity.LocalPartEntity
 import com.example.wcc_companion_app.data.local.entity.LocalTicketEntity
 import com.example.wcc_companion_app.data.local.entity.LocalToolingEntity
+import com.example.wcc_companion_app.data.local.entity.LocalWorkBlockEntity
 import com.example.wcc_companion_app.data.local.entity.LocalWorkOrderEntity
 import com.example.wcc_companion_app.data.local.entity.PendingMediaEntity
 import com.example.wcc_companion_app.data.local.entity.PendingTicketOpEntity
@@ -26,9 +28,10 @@ import com.example.wcc_companion_app.data.local.entity.PendingTicketOpEntity
         LocalToolingEntity::class,
         LocalWorkOrderEntity::class,
         PendingMediaEntity::class,
+        LocalWorkBlockEntity::class,   // v7, CA-21
     ],
-    version = 3,
-    exportSchema = false
+    version = 11,
+    exportSchema = true   // app/schemas - every version's schema, for MigrationTest (CA-04)
 )
 abstract class WccDatabase : RoomDatabase() {
     abstract fun ticketDao(): TicketDao
@@ -38,4 +41,5 @@ abstract class WccDatabase : RoomDatabase() {
     abstract fun toolingDao(): ToolingDao
     abstract fun workOrderDao(): WorkOrderDao
     abstract fun pendingMediaDao(): PendingMediaDao
+    abstract fun workBlockDao(): WorkBlockDao
 }

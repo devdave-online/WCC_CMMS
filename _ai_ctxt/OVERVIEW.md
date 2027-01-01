@@ -1,100 +1,81 @@
-# WCC CMMS — Project Overview
+# What WCC is
 
-## What is WCC?
+Workshop Control Center (WCC) runs a plant's maintenance and the work around it. One installation serves one site: one
+Apache, one database, the plant's own network. People use it in the browser; technicians can also pair a phone with the
+separate Android companion app.
 
-**WCC (Workshop Control Center)** is a custom-built, **framework-free** Computerized Maintenance Management System for manufacturing and industrial workshops.
+## What it stands for
 
-It manages the maintenance lifecycle on the factory floor:
+- **A base, not a finished box.** Sites are encouraged to change the code to their needs. A newer package is merged
+  locally. There is no updater.
+- **100% local.** Nothing calls out: no licence check, telemetry, CDN or online font. The only outgoing connections are
+  ones a site sets up itself, such as webhooks or a network printer.
+- **No AI inside.** WCC does not contain a chat or a model. An agent works on the code from outside, or uses the REST API
+  with an account of its own.
+- **For the shop floor first.** Few clicks, readable at arm's length, dark by default, usable on a phone.
+- **All languages are equal.** English is the master text; every other language is complete.
 
-- Logging equipment (and tooling-related) events  
-- Assigning and tracking work (tickets + work orders / PM)  
-- Spare parts inventory and procurement  
-- Asset registers: **equipment** and **tooling** (separate)  
-- Analytics (MTTR, consumption, KPI targets)  
-- Users, RBAC, notifications, REST + companion integrations  
+## The modules
 
-**Core philosophy:** Built *by* technicians and engineers *for* technicians and engineers. Speed, clarity, and practicality over bloat.
+| Module | What people do there | Folders |
+|---|---|---|
+| Maintenance (CMMS) | report and repair faults, work orders, preventive maintenance, machines, toolings, stock, purchasing, reports, administration | `_maint/` `_eam/` `_logi/` `_prod/` `_rpt/` `_trck/` `_mgmt/` and pages in the root |
+| Production Performance (PPR) | plan shifts, log the hours of a line, downtime and scrap, shift reports | `_ppr/` |
+| Process Parameters (PPCL) | run checklists against limits, sign, get an out-of-limit value approved, keep the records | `_ppcl/` |
+| People & Competence (PCM) | accounts, roles, permissions, skills, certificates, training documents, time off | `_pcm/` |
+| Boards | shared to-do boards with owners, points and comments | `_boards/` |
 
----
+All of them share one sign-in, one permission list, one database and one audit log.
 
-## Release posture (OB1.0.0 Open Beta)
+## Roles
 
-| | |
-|--|--|
-| Version | **OB1.0.0** (codename Unified Horizon) |
-| Mode | **Open beta** |
-| Deploy | **Offline / on-prem**, one database and file tree **per site** |
-| Hardlocks | **None** |
-| Languages | 34 packs ship; **English is the reference** (native QA of all languages not claimed) |
-| Companion | Separate mobile package; uses `/api/companion/*` |
+A role is an editable set of permissions; a person may have exceptions. These ship, and a site renames, changes and adds
+roles as it likes, so never rely on a name or a number.
 
-See `_ai_ctxt/PRODUCT_STATUS.md` and `docs/OPEN_BETA.md`.
+| `role_level` | Role | Typical work |
+|---|---|---|
+| 1 | Operator | reports faults, runs checklists, logs production |
+| 2 | Technician | takes tickets over, does work orders |
+| 3 | Supervisor | signs off, plans, watches the figures |
+| 4 | Admin | everything |
+| 5 | Custom Role | empty, to be filled |
+| 6 | Storekeeper | stock, vendors, receiving orders |
+| 7 | Engineer | process configurations, approvals |
+| 99 | System Agent | an account for a program with an API key; no person can have it |
 
----
+The permissions are listed in `context.json` and explained in `docs/dev/permissions.md`.
 
-## Primary users
+## Where the code is
 
-| Role (level) | Job |
-|--------------|-----|
-| Operator (1) | Register faults, limited read |
-| Technician (2) | Takeover, actions, consume stock, tooling/equipment view as granted |
-| Supervisor (3) | Closeout, approvals, broader visibility |
-| Admin (4) | Full configuration, users, data admin |
-| Custom Viewer (5) | Empty base — grant explicitly |
-| Storekeeper (6) | Fulfil POs / stock — **not** cost approve |
+| Folder | Holds |
+|---|---|
+| `inc/` | the rules, one file per subject, and the shared page parts. Never requested directly. See `RULES_INDEX.md` |
+| `api/*.php` | JSON endpoints for the pages and the phone app; `api/companion/` only for the phone app |
+| `api/v1/`, `api/ppr/v1/`, `api/ppcl/v1/` | the REST APIs |
+| `lang/` | the texts: `en.json` is the master; `lang/manual/` is the text of the manual |
+| `docs/` | the manual's chapters (shown by `docs.php`), the guides for a site, and `docs/dev/` for developers |
+| `migrations/` | the numbered database changes and `migrate.php`, which applies them |
+| `scripts/` | commands and scheduled jobs |
+| `install/` | the setup wizard, open only while there is no administrator |
+| `css/` `js/` `img/` `fonts/` | static files, all local |
+| `dtms/` `ppr-studio/` `ppcl-studio/` | redirects from old addresses |
+| `uploads/` `_doc/` `backups/` `reports/` `ppr-exports/` | the site's own files, not program code |
 
----
+`docs/dev/structure.md` goes through it folder by folder. It also names `_audit/`, `archive/`, `scratch/` and
+`docs/COMPANION_APP_CHANGES.md`: those belong to the maintainer and are not in the package.
 
-## Capability map
+## Words
 
-| Domain | Capabilities |
-|--------|----------------|
-| **Tickets** | Register, board, takeover, escalate, hold, closeout, history, comments, instant resolve, `closed_at` |
-| **Work orders / PM** | Schedules, calendar, checklists, takeover, inventory consume |
-| **Equipment** | Vault, ledger, BOM, docs, labels (QR/DM, Zebra/sheet), soft-delete aware health |
-| **Tooling** | Parallel register; vault/ledger; BOM/docs; RBAC pair; REST v1 full; companion list/scan |
-| **Inventory** | Master, ledger, audit, auto-reorder |
-| **Procurement** | PR/PO single table model; workflow toggle; approve vs fulfil; documents |
-| **People** | Users, roles (24 perms), skills/certs, profile language |
-| **Analytics** | KPIs, history, exports |
-| **Platform** | i18n, design system, notifications, docs, backup/restore/flush, REST, companion APIs |
-
----
-
-## Technology stack
-
-- PHP 8.x (raw, no framework)  
-- MySQL / MariaDB (InnoDB, utf8mb4)  
-- PDO only (`inc/db.php`)  
-- Vanilla JS + CSS custom properties (Unified Design System v2)  
-- Session auth + hardened cookies; REST X-API-Key / Basic  
-- File-based deploys (copy + import SQL)  
-
----
-
-## Domain vocabulary
-
-| Term | Meaning |
-|------|---------|
-| **Ticket** | Fault/event in `active_tickets` until closed |
-| **Action** | Technician intervention row in `ticket_actions` |
-| **Work order** | Planned / PM work in `work_orders` |
-| **Tooling** | Dies, molds, fixtures, gauges, etc. — **not** the same table as equipment |
-| **Closeout** | Supervisor completion of a ticket |
-| **Evil Maid** | Sensitive pages bound to authenticated session user |
-| **Fulfil vs approve** | Storekeeper logistics vs cost authority on POs |
-
----
-
-## Current status snapshot (2026-07-28)
-
-- Modular domains (`_maint`, `_eam`, `_logi`, …)  
-- Design system v2 + dark/light  
-- Tooling module + independent RBAC  
-- i18n 34 locales equal groups  
-- REST v1 includes **toolings** (+ bom/documents)  
-- Companion tooling endpoints remain for the mobile package  
-- Soft-launch automated gates green on restored DB; open beta packaging docs present  
-- Residual: ops care for MySQL process stability on XAMPP; l10n quality via community  
-
-This is a **production-oriented plant tool**, not a toy demo — demo seed data is only for exploration.
+| Word | Means |
+|---|---|
+| Ticket | a reported fault on one machine, from the report to the sign-off (`active_tickets`) |
+| Action | one piece of work on a ticket (`ticket_actions`); repair times come from these |
+| Work order | planned work, by hand or from a PM schedule (`work_orders`) |
+| PM schedule | "do this checklist on this machine every so many days or cycles" |
+| Equipment / tooling | two separate registers with separate permissions: machines, and dies, molds, jigs and gauges |
+| Slot | a place on a production line that a machine stands in |
+| WorkBlock | a line's production in one shift, hour by hour (PPR) |
+| Configuration | the parameters and limits a process checklist is run against (PPCL) |
+| PR / PO | a purchase request, and the order it becomes: one row in `purchase_orders` with a status |
+| Vault | a setup page where a register is edited |
+| Bell | a notification inside WCC |

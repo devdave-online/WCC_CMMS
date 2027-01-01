@@ -1,0 +1,16 @@
+# People & Competence work-instruction step photos: NOTHING here is served.
+#
+# A photo is read only through /_pcm/doc_image.php, which decides who may read its version.
+# Deny-all, not an allow-list of extensions: there is no file type in this directory a browser should
+# fetch directly. inc/pcm_credentials.php refuses to store anything while this file is missing.
+Require all denied
+Options -ExecCGI -Indexes
+<IfModule mod_php.c>
+    php_flag engine off
+</IfModule>
+<IfModule mod_php7.c>
+    php_flag engine off
+</IfModule>
+<IfModule mod_php8.c>
+    php_flag engine off
+</IfModule>

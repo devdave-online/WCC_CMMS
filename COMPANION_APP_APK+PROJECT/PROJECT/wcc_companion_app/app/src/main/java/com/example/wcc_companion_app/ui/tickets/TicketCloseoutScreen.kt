@@ -1,44 +1,52 @@
 package com.example.wcc_companion_app.ui.tickets
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Engineering
+import androidx.compose.material.icons.rounded.Inventory2
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.hilt.navigation.compose.hiltViewModel
+import com.example.wcc_companion_app.R
 import com.example.wcc_companion_app.data.remote.models.CloseoutRequestDto
 import com.example.wcc_companion_app.data.remote.models.TicketActionDto
 import com.example.wcc_companion_app.data.remote.models.TicketDto
 import com.example.wcc_companion_app.data.remote.models.formatPartsUsedField
-import com.example.wcc_companion_app.ui.theme.WccPrimary
+import com.example.wcc_companion_app.ui.components.WccDetailHeader
+import com.example.wcc_companion_app.ui.components.WccEyebrow
+import com.example.wcc_companion_app.ui.components.WccFormError
+import com.example.wcc_companion_app.ui.components.WccFormSheet
+import com.example.wcc_companion_app.ui.components.WccPrimaryButton
+import com.example.wcc_companion_app.ui.components.WccStickyActionBar
+import com.example.wcc_companion_app.ui.modules.ModuleText
+import com.example.wcc_companion_app.ui.theme.LocalWccGlass
+import com.example.wcc_companion_app.ui.theme.LocalWccType
+import com.example.wcc_companion_app.ui.theme.WccStatus
+import com.example.wcc_companion_app.ui.theme.glassControl
+import com.example.wcc_companion_app.ui.theme.toneText
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TicketCloseoutScreen(
     ticket: TicketDto,
@@ -52,214 +60,158 @@ fun TicketCloseoutScreen(
     var isSubmitting by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
     com.example.wcc_companion_app.ui.components.HapticOnError(errorText)
+    val glass = LocalWccGlass.current
+    val type = LocalWccType.current
 
     LaunchedEffect(ticket.ticket_id) {
         actions = viewModel.fetchTicketActions(ticket.ticket_id)
         isLoading = false
     }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth(0.9f)
-                .fillMaxHeight(0.95f)
-                .windowInsetsPadding(WindowInsets.systemBars)
-                .padding(16.dp)
-                .imePadding(),
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
-            tonalElevation = 8.dp
+    WccFormSheet(onDismiss = onDismiss, fitContent = true) {
+        // one scroll, only the action stays: a fixed header left the timeline no room on a landscape phone
+        Column(
+            Modifier
+                .weight(1f, fill = false)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(start = 22.dp, end = 22.dp, top = 22.dp, bottom = 12.dp)
         ) {
+            WccDetailHeader(
+                eyebrow = ticket.ticket_id,
+                title = ModuleText.s(R.string.ui_tkt_close_title),
+                subtitle = null,
+            )
+            Spacer(Modifier.height(14.dp))
             Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(24.dp)
+                Modifier
+                    .fillMaxWidth()
+                    .glassControl(glass, RoundedCornerShape(16.dp), hairline = true)
+                    .padding(14.dp)
             ) {
                 Text(
-                    text = "Final Review & Close",
-                    style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = WccPrimary
+                    ModuleText.s(R.string.ui_tkt_close_ids, ticket.ticket_id, ticket.equip_id.toString()),
+                    style = type.value,
+                    color = glass.text
                 )
-                
-                Spacer(modifier = Modifier.height(12.dp))
-
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Column(modifier = Modifier.padding(16.dp).fillMaxWidth()) {
-                        Text(
-                            text = "Ticket ID: ${ticket.ticket_id} | Equip: ${ticket.equip_id}",
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "Original Issue: ${ticket.fault_desc}",
-                            color = MaterialTheme.colorScheme.error,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(top = 4.dp)
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(16.dp))
-                
                 Text(
-                    text = "Intervention Timeline:",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary
+                    ModuleText.s(R.string.ui_tkt_close_issue, ticket.fault_desc.orEmpty()),
+                    style = type.small,
+                    color = toneText(WccStatus.Red, glass.isDark),
+                    modifier = Modifier.padding(top = 4.dp)
                 )
+            }
 
-                Spacer(modifier = Modifier.height(12.dp))
+            Spacer(Modifier.height(14.dp))
+            WccEyebrow(ModuleText.s(R.string.ui_tkt_timeline))
+            Spacer(Modifier.height(10.dp))
 
-                if (isLoading) {
-                    CircularProgressIndicator(modifier = Modifier.align(Alignment.CenterHorizontally))
-                } else if (actions.isEmpty()) {
-                    Text("No actions logged.", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
-                } else {
-                    LazyColumn(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        items(actions) { action ->
-                            ActionTimelineCard(action)
-                        }
+            if (isLoading) {
+                CircularProgressIndicator(modifier = Modifier.align(Alignment.CenterHorizontally))
+            } else if (actions.isEmpty()) {
+                Text(ModuleText.s(R.string.ui_tkt_no_actions), style = type.small, color = glass.text2)
+            } else {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    actions.forEach { action ->
+                        ActionTimelineCard(action)
                     }
-                }
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                errorText?.let {
-                    Text(
-                        it,
-                        color = MaterialTheme.colorScheme.error,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(bottom = 8.dp)
-                    )
-                }
-
-                com.example.wcc_companion_app.ui.components.WccStickyActionBar {
-
-                    com.example.wcc_companion_app.ui.components.WccPrimaryButton(
-                        label = "Confirm & Archive Ticket",
-                        onClick = {
-                            isSubmitting = true
-                            errorText = null
-                            viewModel.submitCloseout(
-                                CloseoutRequestDto(
-                                    ticket_id = ticket.ticket_id,
-                                    supervisor = "" // ViewModel fills this
-                                ),
-                                onComplete = {
-                                    isSubmitting = false
-                                    onComplete()
-                                },
-                                onError = { msg ->
-                                    isSubmitting = false
-                                    errorText = msg
-                                }
-                            )
-                        },
-                        enabled = !isSubmitting && !isLoading,
-                        loading = isSubmitting,
-                        height = 60.dp,
-                        modifier = Modifier.weight(1f)
-                    )
                 }
             }
+        }
+
+        errorText?.let { WccFormError(it, Modifier.padding(horizontal = 22.dp, vertical = 8.dp)) }
+
+        WccStickyActionBar {
+            WccPrimaryButton(
+                label = ModuleText.s(R.string.ui_tkt_close_confirm),
+                onClick = {
+                    isSubmitting = true
+                    errorText = null
+                    viewModel.submitCloseout(
+                        CloseoutRequestDto(
+                            ticket_id = ticket.ticket_id,
+                            supervisor = "" // ViewModel fills this
+                        ),
+                        onComplete = {
+                            isSubmitting = false
+                            onComplete()
+                        },
+                        onError = { msg ->
+                            isSubmitting = false
+                            errorText = msg
+                        }
+                    )
+                },
+                enabled = !isSubmitting && !isLoading,
+                loading = isSubmitting,
+                height = 60.dp,
+                modifier = Modifier.weight(1f)
+            )
         }
     }
 }
 
 @Composable
 fun ActionTimelineCard(action: TicketActionDto) {
+    val glass = LocalWccGlass.current
+    val type = LocalWccType.current
+    val primary = MaterialTheme.colorScheme.primary
     val isEscalated = !action.escalated_to.isNullOrBlank() && action.escalated_to != "None"
-    val borderColor = if (isEscalated) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
     // API sometimes returns null ends (zero-minute hold rows, partial data).
     val startLabel = action.action_start?.take(16)?.replace('T', ' ') ?: "—"
     val endLabel = action.action_end?.let { e ->
         if (e.length >= 8) e.takeLast(8).take(5) else e
     } ?: "—"
 
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .glassControl(glass, RoundedCornerShape(16.dp), hairline = true)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            // Header with color strip
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(borderColor.copy(alpha = 0.1f))
-                    .border(BorderStroke(1.dp, borderColor.copy(alpha = 0.2f)))
-                    .padding(12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "👨‍🔧 ${action.tech_name ?: "Unknown"}",
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Surface(
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f),
-                    shape = RoundedCornerShape(4.dp)
-                ) {
-                    Text(
-                        text = "⏱️ $startLabel - $endLabel",
-                        fontSize = 12.sp,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
-                }
-            }
-
-            // Body
-            Column(modifier = Modifier.padding(12.dp)) {
-                Text(
-                    text = "Action Taken: ${action.action_taken ?: "—"}",
-                    style = MaterialTheme.typography.bodyMedium
-                )
-
-                val partsUsedLabel = formatPartsUsedField(action.parts_used)
-                if (partsUsedLabel != "—") {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Surface(
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f),
-                        shape = RoundedCornerShape(4.dp)
-                    ) {
-                        Text(
-                            text = "📦 Parts Used: $partsUsedLabel",
-                            fontSize = 12.sp,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f)
-                        )
-                    }
-                }
-
-                if (isEscalated) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Surface(
-                        color = MaterialTheme.colorScheme.errorContainer,
-                        shape = RoundedCornerShape(4.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error)
-                    ) {
-                        Text(
-                            text = "⚠️ Escalated to: ${action.escalated_to}",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
-                        )
-                    }
-                }
+        TimelineLine(Icons.Rounded.Engineering, if (isEscalated) WccStatus.Red else primary) {
+            Text(action.tech_name ?: ModuleText.s(R.string.ui_tkt_unknown), style = type.value, color = glass.text)
+        }
+        TimelineLine(Icons.Rounded.Schedule, WccStatus.Grey) {
+            Text("$startLabel - $endLabel", style = type.mono, color = glass.text2)
+        }
+        Text(
+            ModuleText.s(R.string.ui_tkt_action_taken_line, action.action_taken ?: "—"),
+            style = type.small,
+            color = glass.text
+        )
+        val partsUsedLabel = formatPartsUsedField(action.parts_used)
+        if (partsUsedLabel != "—") {
+            TimelineLine(Icons.Rounded.Inventory2, WccStatus.Sky) {
+                Text(ModuleText.s(R.string.ui_tkt_parts_used_line, partsUsedLabel), style = type.small, color = glass.text2)
             }
         }
+        if (isEscalated) {
+            val tone = toneText(WccStatus.Red, glass.isDark)
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(WccStatus.Red.copy(alpha = if (glass.isDark) 0.16f else 0.10f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Rounded.Warning, contentDescription = null, tint = tone, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(ModuleText.s(R.string.ui_tkt_escalated_to_line, action.escalated_to.orEmpty()), style = type.small, color = tone)
+            }
+        }
+    }
+}
+
+@Composable
+private fun TimelineLine(icon: ImageVector, hue: Color, content: @Composable () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(icon, contentDescription = null, tint = toneText(hue, LocalWccGlass.current.isDark), modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(8.dp))
+        content()
     }
 }

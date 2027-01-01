@@ -29,9 +29,7 @@ class EquipmentViewModel @Inject constructor(
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
 
-    init {
-        loadEquipment()
-    }
+    // CA-28: no pull at creation - the boot sync's reference pull fills Room, which [equipment] shows
 
     fun loadEquipment() {
         viewModelScope.launch {

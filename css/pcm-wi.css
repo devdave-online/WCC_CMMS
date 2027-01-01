@@ -1,0 +1,157 @@
+/* People & Competence - a work instruction in its controlled-document layout (inc/pcm_wi.php pcm_wi_render).
+   One stylesheet for every place it shows: the document and reading pages (app themes, through the CMMS
+   tokens), the editor's preview, and the standalone print page (paper colours, A4). Safety messages use the
+   ANSI Z535 signal colours - WARNING orange, CAUTION yellow, NOTE blue - in both themes and on paper. */
+
+.pcm-wi {
+    --wi-ink: var(--text-primary, #111);
+    --wi-soft: var(--text-secondary, #2b2b2b);
+    --wi-muted: var(--text-muted, #555);
+    --wi-line: var(--border-strong, #333);
+    --wi-hair: var(--panel-border, #c8c8c8);
+    --wi-accent: var(--text-accent, #111);
+    --wi-head-bg: var(--table-header-bg, #f2f2f2);
+    color: var(--wi-ink); line-height: 1.5; max-width: 980px;
+}
+.pcm-wi .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+
+/* the title block: what this is, which revision, who owns and approved it */
+.pcm-wi-head { border: 1.5px solid var(--wi-line); border-radius: 10px; overflow: hidden; }
+.pcm-wi-id { display: flex; flex-wrap: wrap; background: var(--wi-head-bg); border-bottom: 1px solid var(--wi-line); }
+.pcm-wi-id > span {
+    padding: 6px 14px; border-inline-end: 1px solid var(--wi-line);
+    font-size: 0.78em; font-weight: 700; letter-spacing: 0.07em; text-transform: uppercase; color: var(--wi-soft);
+}
+.pcm-wi-id > .pcm-wi-code { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 0.86em; letter-spacing: 0.02em; text-transform: none; color: var(--wi-ink); }
+.pcm-wi-id > span:last-child { border-inline-end: 0; }
+.pcm-wi-title { margin: 0; padding: 12px 14px 10px; font-size: 1.45em; line-height: 1.25; font-weight: 650; color: var(--wi-ink); text-wrap: balance; }
+.pcm-wi-meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); margin: 0; border-top: 1px solid var(--wi-line); }
+.pcm-wi-meta > div { padding: 8px 14px; border-inline-end: 1px solid var(--wi-hair); min-width: 0; }
+.pcm-wi-meta > div:last-child { border-inline-end: 0; }
+.pcm-wi-meta dt { margin: 0 0 2px; font-size: 0.7em; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--wi-muted); }
+.pcm-wi-meta dd { margin: 0; font-size: 0.92em; color: var(--wi-ink); overflow-wrap: anywhere; }
+
+/* not the version in force: said loudly, in the document itself, so a screenshot or a printout carries it */
+.pcm-wi-banner {
+    margin: 12px 0 0; padding: 8px 14px; border-radius: 8px;
+    font-size: 0.84em; font-weight: 800; letter-spacing: 0.05em; text-transform: uppercase; color: #1a1a1a;
+    background: repeating-linear-gradient(-45deg, #fcd34d 0 14px, #fde68a 14px 28px);
+    print-color-adjust: exact; -webkit-print-color-adjust: exact;
+}
+
+.pcm-wi h3 { margin: 0 0 6px; font-size: 0.74em; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; color: var(--wi-muted); }
+.pcm-wi-purpose { margin-top: 18px; }
+.pcm-wi-purpose p { margin: 0; color: var(--wi-soft); max-width: 75ch; }
+
+/* before you start: what to wear, what to bring */
+.pcm-wi-req {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px 22px;
+    margin-top: 16px; padding: 12px 14px; border: 1px solid var(--wi-hair); border-radius: 10px;
+}
+.pcm-wi-chips { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.pcm-wi-chips li { padding: 2px 10px; border: 1px solid var(--wi-line); border-radius: 999px; font-size: 0.88em; color: var(--wi-ink); overflow-wrap: anywhere; }
+
+/* sections of numbered steps */
+.pcm-wi-sections { margin-top: 22px; display: flex; flex-direction: column; gap: 24px; }
+.pcm-wi .pcm-wi-section-title {
+    display: flex; align-items: baseline; gap: 10px; margin: 0 0 4px; padding-bottom: 6px;
+    border-bottom: 2px solid var(--wi-ink); font-size: 1.12em; letter-spacing: 0; text-transform: none; color: var(--wi-ink);
+}
+.pcm-wi-n {
+    display: inline-grid; place-items: center; min-width: 1.7em; height: 1.7em; padding: 0 4px; box-sizing: border-box;
+    border: 2px solid var(--wi-accent); border-radius: 6px; color: var(--wi-accent); font-size: 0.86em; font-variant-numeric: tabular-nums;
+}
+.pcm-wi-steps { list-style: none; margin: 0; padding: 0; }
+.pcm-wi-step {
+    display: grid; grid-template-columns: 3.2em minmax(0, 1fr); gap: 12px;
+    padding: 12px 0; border-bottom: 1px solid var(--wi-hair); break-inside: avoid;
+}
+.pcm-wi-step:last-child { border-bottom: 0; }
+.pcm-wi-stepno { font-weight: 800; font-size: 1.04em; font-variant-numeric: tabular-nums; color: var(--wi-accent); padding-top: 1px; }
+.pcm-wi-stepbody { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px 18px; align-items: start; }
+.pcm-wi-step.has-photo .pcm-wi-stepbody { grid-template-columns: minmax(0, 1fr) minmax(150px, 34%); }
+.pcm-wi-text { margin: 0; font-size: 1.04em; font-weight: 600; line-height: 1.45; color: var(--wi-ink); }
+.pcm-wi-tw { margin: 6px 0 0; display: grid; gap: 4px; }
+.pcm-wi-tw > div { display: grid; grid-template-columns: 6.2em minmax(0, 1fr); gap: 8px; }
+.pcm-wi-tw dt { padding-top: 0.28em; font-size: 0.7em; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--wi-muted); }
+.pcm-wi-tw dd { margin: 0; color: var(--wi-soft); line-height: 1.45; overflow-wrap: anywhere; }
+.pcm-wi-photo { margin: 0; }
+.pcm-wi-photo a { display: block; }
+.pcm-wi-photo img {
+    display: block; width: 100%; height: auto; max-height: 320px; object-fit: contain; box-sizing: border-box;
+    border: 1px solid var(--wi-hair); border-radius: 8px; background: rgba(127, 127, 127, 0.08);
+}
+.pcm-wi-photo figcaption { margin-top: 4px; font-size: 0.82em; color: var(--wi-muted); }
+
+/* safety messages: the signal word on its colour, the message beside it, read before the step */
+.pcm-wi-callout { grid-column: 1 / -1; display: flex; align-items: stretch; border: 2px solid var(--wi-sig); border-radius: 8px; overflow: hidden; }
+.pcm-wi-callout > strong {
+    display: flex; align-items: center; gap: 6px; padding: 6px 10px; white-space: nowrap;
+    background: var(--wi-sig); color: var(--wi-sig-ink); font-size: 0.8em; letter-spacing: 0.06em; text-transform: uppercase;
+    print-color-adjust: exact; -webkit-print-color-adjust: exact;
+}
+.pcm-wi-callout > span { align-self: center; padding: 6px 12px; color: var(--wi-ink); overflow-wrap: anywhere; }
+.pcm-wi-callout.is-warning { --wi-sig: #f97316; --wi-sig-ink: #111; }
+.pcm-wi-callout.is-caution { --wi-sig: #facc15; --wi-sig-ink: #111; }
+.pcm-wi-callout.is-note    { --wi-sig: #3b82f6; --wi-sig-ink: #fff; }
+
+.pcm-wi-foot { margin-top: 22px; padding-top: 8px; border-top: 1px solid var(--wi-line); font-size: 0.78em; color: var(--wi-muted); }
+
+@media (max-width: 640px) {
+    .pcm-wi-step { grid-template-columns: 2.6em minmax(0, 1fr); gap: 8px; }
+    .pcm-wi-step.has-photo .pcm-wi-stepbody { grid-template-columns: minmax(0, 1fr); }
+    .pcm-wi-tw > div { grid-template-columns: minmax(0, 1fr); gap: 0; }
+    .pcm-wi-title { font-size: 1.25em; }
+    .pcm-wi-meta > div { border-inline-end: 0; }   /* the cells stack: a side border would hang in the air */
+    .pcm-wi-callout { flex-direction: column; }
+}
+
+/* ------------------------------------------------------------------ the print page (_pcm/print.php) */
+body.pcm-print { margin: 0; background: #d9dde3; color: #111; font: 15px/1.5 system-ui, "Segoe UI", Roboto, "Noto Sans", sans-serif; }
+body.pcm-print .pcm-wi, .pcm-wi-print {
+    --wi-ink: #111; --wi-soft: #2b2b2b; --wi-muted: #555; --wi-line: #333; --wi-hair: #c8c8c8; --wi-accent: #111; --wi-head-bg: #f2f2f2;
+    max-width: none;
+}
+.pcm-print-bar {
+    position: sticky; top: 0; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px;
+    padding: 10px 16px; background: #1f2937; color: #e5e7eb; font-size: 14px;
+}
+.pcm-print-bar a { color: #93c5fd; }
+.pcm-print-bar button {
+    padding: 7px 16px; border: 0; border-radius: 999px; background: #38bdf8; color: #0b1220; font: inherit; font-weight: 700; cursor: pointer;
+}
+.pcm-print-bar button:focus-visible, .pcm-print-bar a:focus-visible { outline: 3px solid #fcd34d; outline-offset: 2px; }
+.pcm-print-bar span { color: #9ca3af; font-size: 13px; }
+.pcm-print-sheet {
+    box-sizing: border-box; width: 100%; max-width: 210mm; margin: 18px auto; padding: 14mm;
+    background: #fff; box-shadow: 0 2px 14px rgba(0, 0, 0, 0.2);
+}
+.pcm-print-block { margin-top: 20px; break-inside: avoid; }
+.pcm-print-block h3 { margin: 0 0 6px; font-size: 0.74em; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; color: #555; }
+.pcm-print-block p { margin: 0 0 8px; }
+.pcm-print-sig { padding: 8px 12px; border: 1px solid #999; border-radius: 6px; }
+.pcm-print-hash { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 0.76em; color: #555; overflow-wrap: anywhere; }
+.pcm-print-table { width: 100%; border-collapse: collapse; font-size: 0.88em; }
+.pcm-print-table th, .pcm-print-table td { padding: 4px 8px; border: 1px solid #999; text-align: start; vertical-align: top; }
+.pcm-print-table th { background: #f2f2f2; font-weight: 700; }
+.pcm-print-meta { margin: 16px 0 0; font-size: 0.78em; color: #555; }
+
+@media (max-width: 640px) {
+    .pcm-print-sheet { margin: 0; padding: 16px; box-shadow: none; }
+}
+@media print {
+    body.pcm-print { background: #fff; font-size: 10.5pt; }
+    .pcm-print-bar { display: none; }
+    .pcm-print-sheet { max-width: none; margin: 0; padding: 0; box-shadow: none; }
+    .pcm-wi-photo img { max-height: 70mm; }
+    .pcm-wi-section-title { break-after: avoid; }
+}
+
+/* ------------------------------------------------------------------ the editor's Preview frame (_pcm/doc_preview.php) */
+body.pcm-wi-frame { margin: 0; padding: 4px 2px 12px; min-height: 0; background: transparent; }
+.pcm-wi-frame-msg { margin: 8px 0; color: var(--danger, #b91c1c); }
+
+/* the competence record (_pcm/record.php) */
+.pcm-record .pcm-print-table tr.is-void td { color: #777; text-decoration: line-through; }
+.pcm-record .pcm-print-table tr.is-void td:last-child { text-decoration: none; }
+.pcm-record-list { margin: 0; padding-inline-start: 18px; }

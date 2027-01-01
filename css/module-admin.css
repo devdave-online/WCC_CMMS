@@ -1,0 +1,39 @@
+/*
+ * PPR / PPCL administration pages (settings, integrations, data, events - 2026-10-13). Builds on css/pcm.css;
+ * only what those components do not cover. Colours from the tokens in css/global.css; logical properties (RTL).
+ */
+
+/* shared */
+.mad-code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 0.9em; padding: 1px 6px; border-radius: var(--radius-sm, 4px);
+            background: var(--surface-2, var(--panel-bg)); border: 1px solid var(--panel-border); color: var(--text-primary); overflow-wrap: anywhere; unicode-bidi: plaintext; }
+.mad-gap { margin-block-start: var(--space-3); }
+.mad-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.mad-counts { grid-template-columns: max-content max-content; }
+.mad-counts dd { text-align: end; }
+
+/* a destructive panel: marked on its leading edge, nothing louder */
+.mad-danger { border-inline-start: 3px solid var(--danger); }
+.mad-scopes { flex-direction: column; align-items: stretch; }
+.mad-scopes .check { align-items: flex-start; }
+.mad-scopes .check input { margin-block-start: 3px; }
+
+/* the secret shown once */
+.mad-secret { border-color: var(--success-border); background: var(--success-bg); }
+.mad-secret h2 { color: var(--success); }
+.mad-secret-row { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: center; margin-block: var(--space-3); }
+.mad-secret-value { font-size: 1em; padding: 8px 12px; user-select: all; flex: 1 1 320px; }
+
+/* key scope: the project list belongs to "chosen projects" */
+.mad-scope .mad-projects { display: flex; flex-wrap: wrap; gap: 8px 18px; flex-basis: 100%; padding-inline-start: var(--space-5); }
+.mad-scope:has(input[value="all"]:checked) .mad-projects { opacity: 0.5; }
+.mad-snippet { font-size: 0.85em; color: var(--text-muted); overflow-wrap: anywhere; }
+
+/* events */
+.mev-filters { flex-wrap: wrap; }
+.mev-filters .mev-date { display: inline-flex; align-items: center; gap: 6px; font-size: 0.88em; color: var(--text-secondary); }
+.mev-filters input[type="date"] { padding: 6px 8px; border-radius: 6px; background: var(--input-bg); border: 1px solid var(--input-border); color: var(--text-primary); font: inherit; }
+.mev-action { font-size: 0.85em; white-space: nowrap; }
+.mev-details summary { cursor: pointer; color: var(--text-accent); font-size: 0.85em; margin-block-start: 4px; }
+.mev-details pre { margin: 6px 0 0; padding: 8px 10px; max-height: 260px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
+                   font-size: 0.8em; background: var(--surface-2, var(--panel-bg)); border: 1px solid var(--panel-border); border-radius: 6px; color: var(--text-secondary); }
+.mev-table td { vertical-align: top; }

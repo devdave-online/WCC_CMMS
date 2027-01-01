@@ -1,0 +1,7 @@
+# Server-side only - these are CLI ops and QA scripts, never HTTP endpoints.
+# Directory-level deny: a filename-prefix or extension list only covers what
+# someone remembered to add. Per-file CLI guards remain as the second control.
+Require all denied
+<IfModule !mod_authz_core.c>
+Deny from all
+</IfModule>

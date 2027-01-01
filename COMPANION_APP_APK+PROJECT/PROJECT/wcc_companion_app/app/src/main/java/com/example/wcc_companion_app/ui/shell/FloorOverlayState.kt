@@ -26,6 +26,8 @@ class FloorOverlayState {
     var selectedHistoryEvent by mutableStateOf<TicketDto?>(null)
     var selectedHistoryWo by mutableStateOf<WorkOrderDto?>(null)
     var activeWorkOrder by mutableStateOf<WorkOrderDto?>(null)
+    /** CA-22: the PPCL record behind a Records / Quality card. */
+    var moduleRecord by mutableStateOf<com.example.wcc_companion_app.ui.modules.PpclRecordDetail?>(null)
     var showEquipScanner by mutableStateOf(false)
     var scanStatus by mutableStateOf<String?>(null)
     var isLookingUp by mutableStateOf(false)
@@ -38,7 +40,7 @@ class FloorOverlayState {
             holdTicket != null || selectedEquipment != null || selectedTooling != null ||
             selectedPart != null || selectedHistoryEvent != null || selectedHistoryWo != null ||
             activeWorkOrder != null || showEquipScanner || scanResult != null ||
-            filterSheetDomain != null || showOutboxSheet
+            filterSheetDomain != null || showOutboxSheet || moduleRecord != null
 
     /** Back-stack style dismiss: topmost overlay only. */
     fun popTop(): Boolean {
@@ -56,6 +58,7 @@ class FloorOverlayState {
         if (selectedHistoryEvent != null) { selectedHistoryEvent = null; return true }
         if (selectedHistoryWo != null) { selectedHistoryWo = null; return true }
         if (activeWorkOrder != null) { activeWorkOrder = null; return true }
+        if (moduleRecord != null) { moduleRecord = null; return true }
         return false
     }
 
@@ -70,6 +73,7 @@ class FloorOverlayState {
         selectedHistoryEvent = null
         selectedHistoryWo = null
         activeWorkOrder = null
+        moduleRecord = null
         showEquipScanner = false
         scanResult = null
         filterSheetDomain = null
@@ -82,9 +86,9 @@ class FloorOverlayState {
      * Floor ticket routing by status (scan / search).
      * Caller focuses the tickets rail before/after as needed.
      */
-    fun openTicketByStatus(t: TicketDto) {
+    fun openTicketByStatus(t: TicketDto, canSignOff: Boolean = true) {
         when (t.status?.uppercase()) {
-            "PENDING" -> closeoutTicket = t
+            "PENDING" -> if (canSignOff) closeoutTicket = t else selectedTicket = t   // CA-31: no sign-off right = view it
             "HOLD" -> takeoverTicket = t
             "CLOSED" -> selectedTicket = t
             else -> takeoverTicket = t

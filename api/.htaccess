@@ -1,0 +1,20 @@
+# Pass Authorization into PHP (some Apache builds drop it from $_SERVER)
+#
+# OB1.5.0 (A21): mod_rewrite directives do NOT inherit into a directory that turns
+# RewriteEngine on for itself - the parent .htaccess rules are dropped entirely.
+# Because this file enables the engine for the Authorization pass-through, the root
+# HTTPS redirect stopped applying here, and every /api/* request over plain HTTP was
+# answered in the clear rather than redirected. That is the worst subtree for it: it
+# is the one the companion app and API keys talk to, so a bearer token or session
+# cookie could travel unencrypted. The redirect is therefore repeated below.
+# dtms/, ppr-studio/ and ppcl-studio/ already carry their own copy for this reason.
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+
+    RewriteCond %{HTTPS} off
+    RewriteRule ^(.*)$ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
+
+    RewriteCond %{HTTP:Authorization} .
+    RewriteRule ^ - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+</IfModule>
+SetEnvIf Authorization "(.*)" HTTP_AUTHORIZATION=$1

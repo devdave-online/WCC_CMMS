@@ -1,0 +1,40 @@
+/* Maintenance levels on orders, the PM calendar and the forms (OP-106): level headings and tags, overlaps, the preview.
+   Strict CSP: classes only. Tokens from css/global.css. */
+
+.pm-level-tag { display: inline-block; padding: 1px 9px; border-radius: 10px; font-size: 0.85em; font-weight: 600; border: 1px solid var(--info-border); background: var(--info-bg); color: var(--text-primary); }
+.pm-level-tag.is-own { border-color: var(--text-accent); }
+.pm-level-head { margin: 14px 0 2px; padding-bottom: 4px; border-bottom: 1px solid var(--panel-border); color: var(--text-primary); font-size: 1.02em; }
+.pm-order-overlaps { margin: 0 0 var(--space-5, 20px); color: var(--text-primary); }
+.pm-order-overlaps summary { cursor: pointer; color: var(--text-accent); }
+.pm-order-overlaps ul { margin: 8px 0 0; padding-inline-start: 20px; line-height: 1.6; }
+
+/* overlaps on the calendar */
+.pm-ovs { margin-top: 25px; }
+.pm-ovs h2 { margin: 0 0 6px; font-size: 1.1em; color: var(--text-accent); }
+.pm-ovs > p { margin: 0 0 12px; color: var(--text-secondary); font-size: 0.9em; max-width: 90ch; }
+.pm-ov-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.pm-ov { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) auto; gap: 8px 16px; align-items: center; padding: 10px 14px; border-radius: 8px; background: var(--panel-bg); border: 1px solid var(--panel-border); border-inline-start: 4px solid var(--info-border); }
+.pm-ov.is-ask { border-inline-start-color: var(--warning); }
+.pm-ov.is-covered, .pm-ov.is-done { border-inline-start-color: var(--success); }
+.pm-ov.is-separate, .pm-ov.is-returned { border-inline-start-color: var(--text-muted); }
+.pm-ov-jobs, .pm-ov-state { display: flex; flex-direction: column; gap: 3px; min-width: 0; font-size: 0.92em; color: var(--text-secondary); overflow-wrap: anywhere; }
+.pm-ov-jobs > strong, .pm-ov-state strong { color: var(--text-primary); }
+.pm-ov-form { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; justify-content: flex-end; }
+.pm-ov .pm-note { font-size: 0.85em; color: var(--text-muted); }
+.wo-event.state-covered { background: transparent; border: 1px dashed var(--text-muted); color: var(--text-secondary); text-shadow: none; }
+.wo-event.state-covered::before { content: '↗ '; }
+
+/* the preview of an order */
+.pm-preview { border: 1px solid var(--panel-border); border-radius: 8px; padding: 12px 14px; background: var(--surface-1, var(--panel-bg)); color: var(--text-primary); font-size: 0.9em; }
+.pm-preview[hidden] { display: none; }
+.pm-preview h4 { margin: 12px 0 4px; font-size: 1em; }
+.pm-preview h4:first-of-type { margin-top: 4px; }
+.pm-preview ul { margin: 0; padding-inline-start: 20px; line-height: 1.55; }
+.pm-preview p { margin: 6px 0; }
+.pm-preview .pm-preview-warn { color: var(--warning); }
+.pm-preview .pm-preview-note { white-space: pre-line; padding: 8px 10px; border-radius: 6px; background: var(--warning-bg); border: 1px solid var(--warning-border); }
+
+@media (max-width: 768px) {
+    .pm-ov { grid-template-columns: minmax(0, 1fr); }
+    .pm-ov-form { justify-content: flex-start; }
+}

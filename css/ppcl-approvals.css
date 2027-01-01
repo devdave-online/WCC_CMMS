@@ -1,0 +1,36 @@
+/* PPCL - Approvals (_ppcl/approvals.php, X-10): the queue's cells, the decide form and the engineer's signature pad */
+.ppcl-ovq-table td { vertical-align: top; }
+.ppcl-ovq-table .pcm-chip { margin-block-start: 4px; }
+.ppcl-ovq-sub { display: block; font-size: 0.85em; color: var(--text-muted); overflow-wrap: anywhere; }
+.ppcl-ovq-value { display: block; font-weight: 600; color: var(--danger); unicode-bidi: plaintext; }
+.ppcl-ovq-prev, .ppcl-ovq-reason {
+    display: block; margin-block-start: 6px; padding: 6px 8px; border-radius: 6px; font-size: 0.88em; overflow-wrap: anywhere;
+    background: var(--btn-hover-bg); border: 1px solid var(--panel-border); color: var(--text-primary);
+}
+.ppcl-ovq-prev { background: var(--danger-bg); border-color: var(--danger-border); }
+
+.ppcl-ovq-decide > summary { list-style: none; cursor: pointer; display: inline-flex; }
+.ppcl-ovq-decide > summary::-webkit-details-marker { display: none; }
+.ppcl-ovq-form { display: flex; flex-direction: column; gap: 8px; margin-block: 8px; min-width: 260px; }
+.ppcl-ovq-form label { display: flex; flex-direction: column; gap: 4px; font-size: 0.88em; color: var(--text-secondary); }
+.ppcl-ovq-form textarea {
+    padding: 8px 10px; border-radius: 6px; background: var(--input-bg); border: 1px solid var(--input-border);
+    color: var(--text-primary); font: inherit; min-height: 44px; resize: vertical;
+}
+.ppcl-ovq-sig { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.ppcl-ovq-sig .pcm-notice { margin: 0; }
+.ppcl-ovq-pad {
+    display: block; width: 100%; max-width: 420px; height: 140px; touch-action: none; cursor: crosshair;
+    background: var(--slate-50); border: 2px dashed var(--panel-border); border-radius: var(--radius-lg, 12px);
+}
+.ppcl-ovq-withdraw { margin: 6px 0 0; }
+@media (max-width: 768px) {
+    .ppcl-ovq-form { min-width: 0; }
+    .ppcl-ovq-pad { height: 160px; }
+}
+/* phones (pcm-stack, label beside value): each cell's lines stay one block; the decide form takes the card's width */
+@media (max-width: 600px) {
+    .pcm-table.pcm-stack.ppcl-ovq-table td.ppcl-ovq-act { display: block; text-align: start; }
+    .pcm-table.pcm-stack.ppcl-ovq-table td.ppcl-ovq-act::before { display: block; margin-block-end: 4px; }
+    .ppcl-ovq-pad { max-width: none; }
+}

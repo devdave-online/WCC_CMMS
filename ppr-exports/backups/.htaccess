@@ -1,0 +1,18 @@
+# Full PPR module database exports live here. api/ppr/backup.php streams the download
+# to the caller directly and ALSO drops a copy in this directory, so nothing needs to
+# fetch these over HTTP - api/ppr/reports.php globs *.html in the parent only, and the
+# studio never links here.
+#
+# Until 2026-09-10 there was no .htaccess: the directory listing was 403 (Options
+# -Indexes), but a request for a known filename returned HTTP 200 to an anonymous
+# caller, and the names are predictable - ppr-backup_YYYYMMDD_HHMMSS.json. Found by
+# _audit/verify_rest_routes.php, which noticed its own GETs writing dumps here.
+#
+# Same pattern as inc/, migrations/ and _audit/.
+<IfModule mod_authz_core.c>
+    Require all denied
+</IfModule>
+<IfModule !mod_authz_core.c>
+    Order allow,deny
+    Deny from all
+</IfModule>

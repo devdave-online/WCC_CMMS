@@ -27,6 +27,24 @@ class StockMutationHelper @Inject constructor(
         }
     }
 
+    /**
+     * Clamp each line to local on-hand stock (cannot consume more than Room shows).
+     * Mirrors plant `min(qty, stock_level)` so offline complete cannot invent stock.
+     */
+    suspend fun clampToOnHand(parts: List<PartConsumptionDto>): List<PartConsumptionDto> {
+        if (parts.isEmpty()) return parts
+        val out = ArrayList<PartConsumptionDto>(parts.size)
+        for (p in parts) {
+            if (p.qty <= 0 || p.part_id <= 0) continue
+            val onHand = partDao.getById(p.part_id)?.stockLevel ?: 0
+            val actual = minOf(p.qty, onHand)
+            if (actual > 0) {
+                out.add(PartConsumptionDto(part_id = p.part_id, qty = actual))
+            }
+        }
+        return out
+    }
+
     /** Sum qty reserved by not-yet-synced ops (for inventory pull merge). */
     suspend fun reservedByPartId(): Map<Int, Int> {
         val ops = pendingOpDao.getAllOpenOrdered()
@@ -45,7 +63,7 @@ class StockMutationHelper @Inject constructor(
     private fun extractParts(type: String, payloadJson: String): List<PartConsumptionDto>? {
         return try {
             when (type) {
-                "TAKEOVER", "RESUME" -> {
+                "TAKEOVER", "RESUME", "TAKEOVER_HOLD" -> {   // CA-38: a save-and-hold uses parts too
                     gson.fromJson(payloadJson, TakeoverRequestDto::class.java)
                         ?.parts_consumed_data
                 }

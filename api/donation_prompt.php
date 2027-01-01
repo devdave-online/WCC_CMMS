@@ -12,11 +12,10 @@ require_once __DIR__ . '/../inc/session.php';
 require_once __DIR__ . '/../inc/i18n.php';
 header('Content-Type: application/json; charset=utf-8');
 
-if (!isset($_SESSION['user_id'])) {
-    http_response_code(401);
-    echo json_encode(['status' => 'error', 'message' => __('common.unauthorized')]);
-    exit;
-}
+/* OP-80: the guard - 401 without a sign-in, a paired phone's token accepted, and the per-request checks auth.php
+   applies to every page (inc/session_gate.php: account active, password change, picture passcode). */
+require_once __DIR__ . '/../inc/api_guard.php';
+api_guard_login();
 
 require_once __DIR__ . '/../inc/db.php';
 require_once __DIR__ . '/../inc/csrf.php';
@@ -31,10 +30,9 @@ if (!is_array($body)) {
 $action = (string)($body['action'] ?? '');
 $csrf   = $body['csrf'] ?? null;
 
-if ($action !== 'status' && !wcc_csrf_valid($csrf)) {
-    http_response_code(403);
-    echo json_encode(['status' => 'error', 'message' => __('common.security_check')]);
-    exit;
+/* OP-80: the JSON check every endpoint uses; an app authenticated by its header is exempt. 'status' only reads. */
+if ($action !== 'status') {
+    wcc_csrf_require_json(is_string($csrf) ? $csrf : null);
 }
 
 /** @return array{visible:bool,status:string,snooze_until:?string} */

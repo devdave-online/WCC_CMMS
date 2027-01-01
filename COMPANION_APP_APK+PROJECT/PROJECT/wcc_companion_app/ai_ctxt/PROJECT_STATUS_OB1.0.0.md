@@ -2,6 +2,7 @@
 
 **Sole author:** Project owner  
 **Last status sync:** 2026-07-28  
+**Superseded in part:** see `CURRENT_STATE.md` for what changed after OB1.0.0 (HTTPS only, R8 on, SDK levels, offline queue statuses, build types). This file stays as the OB1.0.0 record.  
 **Channel:** Open Beta  
 **versionName:** `1.0.0` · **versionCode:** `10000` · **DISPLAY_VERSION:** `OB1.0.0`  
 **applicationId:** `com.wcc.companion`  
@@ -31,9 +32,9 @@ WCC Companion is the **floor technician** Android client for the Workshop Contro
 | `versionName` | `1.0.0` |
 | `versionCode` | `10000` |
 | `applicationId` | `com.wcc.companion` |
-| Min / target / compile SDK | 23 / 34 / 34 |
-| Minify (R8) | Off for first beta |
-| Cleartext HTTP | Allowed (plant LAN HTTP common) |
+| Min / target / compile SDK | 23 / 34 / 34 (now 24 / 34 / 37, `CURRENT_STATE.md`) |
+| Minify (R8) | Off for first beta (now **on**, `CURRENT_STATE.md`) |
+| Cleartext HTTP | Allowed (plant LAN HTTP common). Now **refused**: HTTPS only since CA-06, `CURRENT_STATE.md` |
 | Backup | `wcc_prefs.xml` **excluded** from cloud backup & device transfer |
 | HTTP log level | DEBUG → BASIC; release → **NONE** |
 | First-run | Open Beta disclaimer dialog |

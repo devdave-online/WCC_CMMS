@@ -1,168 +1,158 @@
-# WCC Data Model
+# The data
 
-This document describes the core database schema and business semantics.
+One MariaDB database holds everything of all modules. `schema.sql` is the shape of a new installation; a running site is
+the same plus its own migrations. When you need a table's exact shape, ask the working copy's database (`DESCRIBE`).
 
-**Source of truth**: the **live DB** first, then `schema.sql` + `migrations/` (latest numbered files include **0021** locale, **0020** closed_at, **0017–0019** toolings). Known drift: live may have more tables than schema.sql lists; `role_definitions` historically lacked a `description` column live. When column lists matter, check the live DB.
+## What the main tables mean
 
-**How to refresh**: Run `php _ai_ctxt/generate-context.php` (parses schema.sql and can introspect live DB).
+| Subject | Tables | Good to know |
+|---|---|---|
+| People | `users`, `role_definitions` | a role is a row with its permissions as JSON; `users.permissions_json` holds only a person's exceptions |
+| Sign-in | `user_devices`, `rate_limit`, `module_api_keys`, `module_sessions` | paired phones, throttling, keys of PPR and PPCL. `users.api_key` and the picture passcode are encrypted with the install key |
+| Machines | `equipment`, `equipment_categories`, `equipment_bom`, `equipment_documents`, `equipment_status_history` | a machine keeps the category's name; rename one only through `inc/equipment_categories.php` |
+| Toolings | `toolings`, `tooling_bom`, `tooling_documents` | a register of its own, not a kind of equipment |
+| Plant | `workshops`, `production_lines`, `line_equipment_slots` | a machine sits in one slot at most |
+| Tickets | `active_tickets`, `ticket_actions`, `ticket_comments`, `ticket_attachments` | closed tickets stay in `active_tickets`; `VOIDED` counts in no figure |
+| Work orders and PM | `work_orders`, `wo_attachments`, `wo_step_times`, `pm_schedules`, `pm_checklists`, `pm_checklist_items`, `maintenance_levels`, `pm_plan_jobs` | an order keeps the tasks it was made with; a later change to the checklist does not touch it |
+| Stock | `inventory_parts`, `inventory_ledger`, `inventory_checks`, `inventory_check_items` | every change of a quantity has a ledger row |
+| Purchasing | `purchase_orders`, `po_items`, `po_status_logs`, `po_documents`, `vendors_suppliers`, `currencies`, `exchange_rates`, `departments` | request and order are one row; its exchange rate is fixed at approval |
+| Production | `ppr_*` | `ppr_production_logs` is one WorkBlock per row |
+| Process checklists | `ppcl_s_*` | `ppcl_s_records` are quality records: never updated, only voided with a note |
+| Competence | `pcm_*`, `pto_requests`, `pto_logs`, `user_pto_balances` | signatures and approvals are rows of their own |
+| Boards | `boards`, `board_members`, `board_points`, `board_point_*` | |
+| For all | `app_settings`, `audit_log`, `notifications`, `client_actions`, `schema_migrations` | one audit log for every module; `client_actions` makes a late entry from a phone count once |
 
-## Core Entities & Relationships
+## Rules that hold everywhere
 
-### Users & Access Control
-- **users**: Central identity table.
-  - `role_level`: 1=Operator, 2=Technician, 3=Supervisor, 4=Admin, 5=Custom Viewer, 6=Storekeeper (fulfils POs, no cost approval).
-  - `permissions_json`: Per-user overrides on top of role defaults.
-  - `theme_prefs_json`: dormant (Theme Lab removed 2026-07-17).
-  - `admin_layout_json`: per-user admin panel tile order (migration 0014); NULL = default.
-  - `api_key`: For REST API authentication (X-API-Key).
-  - `locale`: UI language pack code (i18n).
-  - `status`, `last_login`, `must_change_password` (authoritative), workshop scoping.
+1. **Not in strict mode.** An unknown `ENUM` value becomes `''`, a long text is cut, both silently. `CHECK` constraints
+   protect the important columns.
+2. **Deleting is mostly marking.** Many tables have `deleted_at`; reads must leave those rows out.
+3. **One writer per rule.** Roles and exceptions: `inc/user_access.php`. Closing a ticket: `inc/ticket_close.php`. Stock
+   in and out: with a row in `inventory_ledger`. A direct `UPDATE` beside them breaks the figures or the audit.
+4. **The database's clock** stamps records (`NOW()`). PHP and the database must keep the same time.
+5. **A migration is recorded by its file name** in `schema_migrations`. Do not rename one by hand.
 
-- **role_definitions**: Preset permissions per role_level (JSON). **Editable source of truth** via Role Presets UI; **24 permission keys** incl. tooling pair `view_toolings` / `manage_toolings`, procurement split `approve_purchase_orders` / `fulfill_purchase_orders`, and `delete_users`.
-- **team_directory**: Lookup for "announced_by", technicians, etc.
+<!-- generated below this line: php _ai_ctxt/generate-context.php -->
 
-### Assets (Equipment)
-- **equipment**: The heart of the asset registry.
-  - `parent_asset_id`: Self-referential hierarchy.
-  - `workshop_id` / `line_id`: Link to production structure.
-  - `asset_purchase_id`: Link to procurement POs.
-  - Rich metadata: purchase, warranty, PM intervals, technical_details (JSON), loto_protocol, etc.
-  - `is_active` / soft-delete `deleted_at` where used.
-  - Factory health queries must exclude soft-deleted equipment.
+## Every table
 
-- **equipment_bom**: Bill of materials linking equipment to inventory_parts.
-- **equipment_documents**: Manuals / drawings for equipment.
+116 tables. The columns are in `schema.sql`.
 
-- **production_lines**: Logical grouping under workshops.
-  - Linked to equipment via line_id.
-  - `products_built`, status.
-
-- **workshops** (referenced): Plants / areas.
-
-### Assets (Tooling) — parallel register, not a subtype of equipment
-- **toolings**: Dies, molds, fixtures, jigs, gauges, hand tools, cutting tools, …
-  - Keys: `tooling_id`, unique `tooling_code`, `tooling_name`, `barcode`, `asset_tag`
-  - `status`: Available | In Use | Maintenance | Calibration Due | Retired
-  - `condition_rating`: New | Good | Fair | Poor
-  - Optional `linked_equip_id` (home machine), `workshop_id`, `line_id`
-  - Soft-delete: `deleted_at` (REST DELETE sets this + Retired)
-- **tooling_bom**: `tooling_id` → `inventory_parts` (qty, notes); unique (tooling_id, part_id)
-- **tooling_documents**: docs metadata (`file_path`, type, uploaded_by)
-- **RBAC:** `view_toolings` / `manage_toolings` only — independent of equipment perms
-- **APIs:** REST `/api/v1/toolings` (+ bom/documents); companion `/api/companion/toolings.php`; web `get_tooling_*` + `upload_document.php`
-
-### Maintenance & Tickets
-- **active_tickets**: Live faults and events.
-  - `ticket_id` (e.g. `TK-YYMMDD-###` / human-readable string PK)
-  - Status: OPEN, PENDING, ESCALATED, HOLD, CLOSED, …
-  - `closed_at` set on close (history sort)
-  - Links to equipment, announced_by, pic, priority, fault_desc, event_class
-
-- **ticket_actions**: Every technician intervention.
-  - Time tracking (`action_start` / `action_end`)
-  - `parts_used`, **`action_taken`** (not a free-form `notes` column on REST writes), tech_name
-  - Drives MTTR and consumption analytics
-
-- **ticket_comments**: Discussion thread for active tickets.
-  - `ticket_id`, `user_name`, `comment_text`, `created_at`.
-
-- **work_orders**: Scheduled maintenance (PM or corrective).
-  - Status: Scheduled, In Progress, Completed.
-  - `scheduled_date`, `started_at`, assigned_to, priority.
-  - `checklist_data`: JSON snapshot of PM checklist tasks (with up to 3 image uploads per task).
-  - Can be generated from PM rules or manually.
-
-- **pm_checklists** / **pm_checklist_items**: Master templates for Work Order tasks.
-
-- **history** (logical): Closed tickets move or are viewed via history.php (same table or filtered).
-
-### Inventory & Logistics
-- **inventory_parts**: Spare parts master.
-  - Rich fields: internal_code, oem_part_number, stock_level, minimum_threshold, lead times, moq, currency, etc.
-  - Linked to vendors via manufacturer_id.
-
-- **inventory_ledger**: Transaction log for stock movements.
-  - `change_qty` (positive = receipt, negative = consume)
-  - `reason` (wo_consume, ticket_action, po_receipt, adjustment...)
-
-- **vendors_suppliers**: Supplier master.
-
-### Procurement
-- **purchase_orders**: A PR and its PO are the SAME row (there is no separate purchase_requests table — `po_number` is "PR-YYYYMMDD-####").
-  - `status` ENUM: Draft → Pending Approval → Issued → Shipped → In Transit → Partially/Fully Received → Closed / Cancelled.
-  - `approval_level`: "Requires Admin" | "Auto-Approved".
-  - Approval routing driven by `app_settings` keys `procurement_workflow_enabled` + `po_auto_approve_limit` (see KEY_FLOWS §5).
-  - `po_items` linking to inventory_parts (multi-line PRs supported).
-- **po_status_logs**: Full lifecycle audit; `note` column (migration 0012) carries step comments + auto-approve reasons.
-- **po_documents** (migration 0012): Attached docs per PO (e.g. supplier invoice uploads); generated PR document via `pr_document.php`.
-- Budget consumed on Fully Received (departments.budget_consumed + department_budget_logs).
-- Strong audit trail for compliance (IATF hints).
-
-### Other Important Tables
-- **audit_log**: Centralized change tracking (actor, before/after JSON, entity).
-- **notifications** (migration 0015): per-user notification center. Cols `id, user_id, type, message, link, severity, is_read, created_at`. Written by `inc/notifications.php`, read by nav.php bell + `api/notifications.php`.
-- **app_settings**: Runtime config — session_lockout_time, KPI targets, plant_holidays, procurement_workflow_enabled, po_auto_approve_limit, optional `default_reorder_dept_id` (auto-reorder department override; when unset, auto-reorders fall back to the single/first department — the "Budget" — so their spend consumes a budget on receipt), plus category `EquipmentLabels` (equip_label_* keys: symbology, field toggles, method, label/page/margins/gaps mm, Zebra ip/port/dpi/darkness/speed — self-healed by `_eam/label_lib.php`).
-- **analytics_logs**: Cached KPIs.
-- **equipment_bom**: Bill of materials (equipment ↔ parts).
-- **po_status_logs**: Detailed PO lifecycle events.
-
-## Important Business Rules & Invariants
-- A ticket is "active" until explicitly closed via closeout flow.
-- Work orders can exist independently or be linked to tickets.
-- Stock movements must go through the ledger (never direct UPDATE on stock_level alone in normal flows).
-- Production lines group equipment for shop-floor visibility.
-- Permissions are additive (role defaults + user overrides).
-- Soft deletes (`deleted_at`) are used on some entities for history preservation.
-
-## Code-Level Relations & Dependencies
-- **Include Chain** (typical page): auth.php → rbac.php → inc/db.php → nav.php (+ _about_modal.php)
-- **Cross-Module**:
-  - Tickets and Work Orders heavily reference Equipment (equip_id) and Production Lines.
-  - Inventory and Purchase Orders are tightly coupled (po_items → inventory_parts).
-  - Audit log is written from many places (users, equipment, POs, etc.).
-- **Shared Singletons**: Only one DB connection function, one RBAC engine.
-- **UI Dependencies**: nav.php drives most navigation; changes there affect permission-gated links everywhere.
-- **API Dependencies**: All v1 resources depend on bootstrap.php (auth + helpers).
-
-## Query Patterns Commonly Used
-- Join equipment + production_lines + workshops for asset views.
-- ticket_actions + work_orders for time/parts consumption.
-- inventory_ledger for movement history.
-- audit_log for compliance / "who changed what".
-
-For the complete raw schema, see `schema.sql` in the project root.
-
-
-
-## Auto-Generated from schema.sql
-
-**Generated:** 2026-07-23 04:00:06
-
-### Core Tables
-
-- **`active_tickets`**
-- **`analytics_logs`**
-- **`app_settings`**
-- **`audit_log`**
-- **`departments`**
-- **`equipment`**
-- **`equipment_bom`**
-- **`inventory_ledger`**
-- **`inventory_parts`**
-- **`notifications`**
-- **`po_documents`**
-- **`po_items`**
-- **`po_status_logs`**
-- **`purchase_orders`**
-- **`role_definitions`**
-- **`schema_migrations`**
-- **`skill_automation_config`**
-- **`team_directory`**
-- **`ticket_actions`**
-- **`user_registration_config`**
-- **`user_skills`**
-- **`users`**
-- **`vendors_suppliers`**
-- **`work_orders`**
-
-> Full column definitions and foreign keys are in `schema.sql`.
+| Table | Columns | Links |
+|---|---|---|
+| `active_tickets` | 20 | `equip_id` → `equipment` |
+| `analytics_logs` | 4 |  |
+| `app_settings` | 4 |  |
+| `audit_log` | 21 |  |
+| `batch_runs` | 10 | `actor_user_id` → `users` |
+| `board_members` | 5 | `added_by` → `users`, `board_id` → `boards`, `user_id` → `users` |
+| `board_point_comments` | 5 | `point_id` → `board_points`, `user_id` → `users` |
+| `board_point_links` | 6 | `added_by` → `users`, `point_id` → `board_points` |
+| `board_point_tasks` | 8 | `created_by` → `users`, `done_by` → `users`, `point_id` → `board_points` |
+| `board_points` | 18 | `assignee_id` → `users`, `author_id` → `users`, `board_id` → `boards`, `done_by` → `users`, `locked_by` → `users` |
+| `boards` | 12 | `created_by` → `users`, `owner_id` → `users` |
+| `client_actions` | 21 | `dismissed_by` → `users`, `user_id` → `users` |
+| `currencies` | 7 | `created_by` → `users` |
+| `department_budget_logs` | 7 | `dept_id` → `departments`, `changed_by` → `users` |
+| `departments` | 4 |  |
+| `donation_prompt_prefs` | 5 | `user_id` → `users` |
+| `equipment` | 40 |  |
+| `equipment_bom` | 4 | `equip_id` → `equipment` |
+| `equipment_categories` | 8 | `created_by` → `users` |
+| `equipment_documents` | 7 | `equip_id` → `equipment` |
+| `equipment_status_history` | 5 | `equip_id` → `equipment` |
+| `exchange_rates` | 8 | `currency_code` → `currencies`, `plant_currency` → `currencies`, `entered_by` → `users` |
+| `inventory_check_items` | 19 | `check_id` → `inventory_checks` |
+| `inventory_checks` | 13 |  |
+| `inventory_ledger` | 10 | `part_id` → `inventory_parts` |
+| `inventory_parts` | 35 |  |
+| `line_equipment_slots` | 6 | `allocated_equip_id` → `equipment`, `line_id` → `production_lines` |
+| `maintenance_levels` | 6 |  |
+| `module_api_keys` | 11 |  |
+| `module_attachments` | 12 |  |
+| `module_sessions` | 5 |  |
+| `module_webhook_deliveries` | 9 |  |
+| `module_webhooks` | 12 |  |
+| `notifications` | 10 | `user_id` → `users` |
+| `pcm_assignments` | 11 | `user_id` → `users`, `version_id` → `pcm_doc_versions` |
+| `pcm_credential_types` | 10 |  |
+| `pcm_credentials` | 23 | `decided_by` → `users`, `revoked_by` → `users`, `submitted_by` → `users`, `supersedes_id` → `pcm_credentials`, `type_id` → `pcm_credential_types`, `user_id` → `users` |
+| `pcm_doc_comments` | 6 | `version_id` → `pcm_doc_versions` |
+| `pcm_doc_images` | 8 | `version_id` → `pcm_doc_versions` |
+| `pcm_doc_skills` | 3 | `skill_id` → `pcm_skills`, `version_id` → `pcm_doc_versions` |
+| `pcm_doc_versions` | 18 | `document_id` → `pcm_documents` |
+| `pcm_documents` | 8 | `owner_id` → `users` |
+| `pcm_experience` | 10 | `user_id` → `users` |
+| `pcm_gate_overrides` | 11 | `user_id` → `users` |
+| `pcm_person_skills` | 9 | `skill_id` → `pcm_skills`, `user_id` → `users` |
+| `pcm_responsibilities` | 12 | `user_id` → `users` |
+| `pcm_signatures` | 19 | `assignment_id` → `pcm_assignments`, `version_id` → `pcm_doc_versions` |
+| `pcm_skill_events` | 9 | `skill_id` → `pcm_skills`, `user_id` → `users` |
+| `pcm_skill_prereqs` | 2 | `skill_id` → `pcm_skills`, `type_id` → `pcm_credential_types` |
+| `pcm_skills` | 16 |  |
+| `pm_action_codes` | 8 |  |
+| `pm_checklist_includes` | 2 | `checklist_id` → `pm_checklists`, `level_id` → `maintenance_levels` |
+| `pm_checklist_items` | 5 | `checklist_id` → `pm_checklists`, `action_id` → `pm_action_codes` |
+| `pm_checklist_standards` | 8 | `category_id` → `equipment_categories`, `checklist_id` → `pm_checklists`, `level_id` → `maintenance_levels`, `equipment_id` → `equipment` |
+| `pm_checklists` | 8 |  |
+| `pm_overlaps` | 16 | `decided_by` → `users`, `covering_schedule_id` → `pm_schedules`, `schedule_id` → `pm_schedules`, `equipment_id` → `equipment` |
+| `pm_plan_closures` | 5 | `group_id` → `pm_plan_groups` |
+| `pm_plan_group_members` | 4 | `group_id` → `pm_plan_groups`, `line_id` → `production_lines`, `workshop_id` → `workshops` |
+| `pm_plan_groups` | 7 |  |
+| `pm_plan_jobs` | 13 | `changed_by` → `users`, `schedule_id` → `pm_schedules` |
+| `pm_schedules` | 16 |  |
+| `po_documents` | 7 | `po_id` → `purchase_orders` |
+| `po_items` | 12 | `po_id` → `purchase_orders`, `part_id` → `inventory_parts` |
+| `po_status_logs` | 8 | `po_id` → `purchase_orders`, `changed_by` → `users` |
+| `ppcl_s_buildings` | 5 |  |
+| `ppcl_s_config_pins` | 3 | `process_id` → `ppcl_s_processes`, `user_id` → `users` |
+| `ppcl_s_config_templates` | 10 |  |
+| `ppcl_s_drafts` | 8 | `process_id` → `ppcl_s_processes`, `user_id` → `users` |
+| `ppcl_s_override_requests` | 30 | `decided_by` → `users`, `previous_request_id` → `ppcl_s_override_requests`, `requester_id` → `users` |
+| `ppcl_s_printers` | 10 | `created_by` → `users` |
+| `ppcl_s_processes` | 19 | `product_id` → `ppcl_s_products`, `source_template_id` → `ppcl_s_config_templates` |
+| `ppcl_s_product_families` | 6 | `project_id` → `ppcl_s_projects` |
+| `ppcl_s_production_lines` | 7 | `building_id` → `ppcl_s_buildings` |
+| `ppcl_s_products` | 6 | `product_family_id` → `ppcl_s_product_families` |
+| `ppcl_s_projects` | 6 | `building_id` → `ppcl_s_buildings` |
+| `ppcl_s_record_void_notes` | 7 | `record_id` → `ppcl_s_records` |
+| `ppcl_s_records` | 15 |  |
+| `ppr_breaks` | 7 | `shift_id` → `ppr_shifts` |
+| `ppr_lines` | 10 | `project_id` → `ppr_projects` |
+| `ppr_production_logs` | 46 | `line_id` → `ppr_lines`, `product_id` → `ppr_products`, `project_id` → `ppr_projects`, `shift_id` → `ppr_shifts` |
+| `ppr_products` | 15 | `project_id` → `ppr_projects` |
+| `ppr_projects` | 9 |  |
+| `ppr_reason_codes` | 8 |  |
+| `ppr_schedule_rows` | 12 | `line_id` → `ppr_lines`, `product_id` → `ppr_products`, `shift_id` → `ppr_shifts` |
+| `ppr_shift_line_state` | 6 | `line_id` → `ppr_lines`, `shift_id` → `ppr_shifts` |
+| `ppr_shift_plans` | 9 | `line_id` → `ppr_lines`, `product_id` → `ppr_products`, `shift_id` → `ppr_shifts` |
+| `ppr_shifts` | 9 |  |
+| `ppr_workblock_exceptions` | 13 |  |
+| `production_lines` | 8 | `workshop_id` → `workshops` |
+| `pto_logs` | 11 | `request_id` → `pto_requests`, `user_id` → `users` |
+| `pto_requests` | 14 | `decided_by` → `users`, `user_id` → `users` |
+| `purchase_orders` | 18 | `plant_currency` → `currencies`, `transaction_currency` → `currencies`, `vendor_id` → `vendors_suppliers`, `created_by` → `users`, `dept_id` → `departments` |
+| `rate_limit` | 5 |  |
+| `role_definitions` | 5 |  |
+| `schema_migrations` | 3 |  |
+| `ticket_actions` | 19 | `tech_user_id` → `users` |
+| `ticket_attachments` | 10 | `ticket_id` → `active_tickets` |
+| `ticket_comments` | 8 |  |
+| `tooling_bom` | 6 |  |
+| `tooling_documents` | 7 |  |
+| `toolings` | 26 |  |
+| `user_devices` | 10 | `user_id` → `users` |
+| `user_drafts` | 7 | `ticket_id` → `active_tickets`, `user_id` → `users`, `wo_id` → `work_orders` |
+| `user_pto_balances` | 4 |  |
+| `user_registration_config` | 8 |  |
+| `user_schedules` | 8 |  |
+| `users` | 29 |  |
+| `uuid_rules` | 9 |  |
+| `vendors_suppliers` | 13 |  |
+| `wo_attachments` | 10 |  |
+| `wo_step_times` | 17 | `user_id` → `users`, `verdict_by` → `users`, `wo_id` → `work_orders` |
+| `wo_time_periods` | 4 |  |
+| `wo_time_proposals` | 17 | `decided_by` → `users`, `period_id` → `wo_time_periods` |
+| `work_order_levels` | 5 | `wo_id` → `work_orders` |
+| `work_orders` | 21 |  |
+| `workshops` | 5 |  |

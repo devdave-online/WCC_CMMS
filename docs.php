@@ -1,4 +1,10 @@
 <?php
+
+
+require_once __DIR__ . '/inc/i18n.php';   /* __() / __e() below - loaded here, not assumed */
+require_once __DIR__ . '/inc/csp.php';   /* WCC_CN - the nonce this file's markup carries */
+require_once __DIR__ . '/inc/docs_lang_note.php';
+wcc_docs_session();   /* the reader's language, for the note below (the manual itself is English) */
 /**
  * WCC CMMS — the manual.
  *
@@ -13,6 +19,17 @@
  */
 
 $parts = require __DIR__ . '/docs/registry.php';
+/* DR-03: a label that is a manual.* key reads from the manual's own catalog (lang/manual/), in the reader's language */
+require_once __DIR__ . '/inc/manual.php';
+foreach ($parts as &$__p) {
+    $__p['part'] = wcc_manual_label((string)$__p['part']);
+    foreach ($__p['chapters'] as &$__c) {
+        $__c['title'] = wcc_manual_label((string)$__c['title']);
+        foreach (($__c['sections'] ?? []) as $__sid => $__lab) { $__c['sections'][$__sid] = wcc_manual_label((string)$__lab); }
+    }
+    unset($__c);
+}
+unset($__p);
 
 // Flatten once — used for prev/next links and to count what we are showing.
 $flat = [];
@@ -23,10 +40,10 @@ foreach ($parts as $p) {
     }
 }
 
-$page_title = 'Documentation';
+$page_title = __('docs.title');
 require_once __DIR__ . '/inc/head.php';
 ?>
-<style>
+<style nonce="<?= WCC_CN ?>">
     /* The manual gets its own shell: no app sidebar, no page chrome. head.php reserves
        a left margin for the app nav, which is not rendered here — reclaim it. */
     body { margin-left: 0 !important; }
@@ -94,7 +111,7 @@ require_once __DIR__ . '/inc/head.php';
         color: var(--text-accent); border-left-color: var(--text-accent);
         background: rgba(127,127,127,.12); font-weight: 700;
     }
-    .docs-link .num { opacity: .55; margin-right: 6px; font-variant-numeric: tabular-nums; }
+    .docs-link .num { opacity: .55; margin-inline-end: 6px; font-variant-numeric: tabular-nums; }
 
     .docs-sections { margin: 2px 0 6px 14px; }
     .docs-sections a {
@@ -121,7 +138,7 @@ require_once __DIR__ . '/inc/head.php';
     .docs-chapter h2 {
         margin: 0 0 4px; font-size: 1.6em; color: var(--text-primary); line-height: 1.25;
     }
-    .docs-chapter h2 .num { color: var(--text-accent); margin-right: 10px; }
+    .docs-chapter h2 .num { color: var(--text-accent); margin-inline-end: 10px; }
     .docs-chapter > .part-tag {
         display: inline-block; font-size: var(--fs-xs); text-transform: uppercase;
         letter-spacing: 1px; color: var(--text-muted); margin-bottom: var(--space-4);
@@ -133,7 +150,7 @@ require_once __DIR__ . '/inc/head.php';
     }
     .docs-chapter p, .docs-chapter li { line-height: 1.75; color: var(--text-secondary); }
     .docs-chapter strong { color: var(--text-primary); }
-    .docs-chapter ul, .docs-chapter ol { padding-left: 22px; }
+    .docs-chapter ul, .docs-chapter ol { padding-inline-start: 22px; }
     .docs-chapter li { margin-bottom: 6px; }
     .docs-chapter a { color: var(--text-accent); }
 
@@ -173,6 +190,11 @@ require_once __DIR__ . '/inc/head.php';
     .docs-figure { margin: var(--space-5) 0; }
     .docs-figure img { max-width: 100%; border: 1px solid var(--panel-border); border-radius: var(--radius-md); display: block; }
     .docs-figure figcaption { font-size: var(--fs-xs); color: var(--text-muted); margin-top: 6px; }
+    /* phone screenshots: a row of small portrait shots that wraps; a landscape one takes two places */
+    .docs-phones { display: flex; flex-wrap: wrap; gap: var(--space-4); align-items: flex-start; margin: var(--space-5) 0; }
+    .docs-phones .docs-figure { margin: 0; flex: 0 1 220px; }
+    .docs-phones .docs-figure.is-wide { flex-basis: 456px; }
+    .docs-phones .docs-figure img { width: 100%; height: auto; }
 
     .docs-empty {
         border: 1px dashed var(--panel-border); border-radius: var(--radius-md);
@@ -202,28 +224,28 @@ require_once __DIR__ . '/inc/head.php';
 <div class="docs-layout">
 
     <!-- ── Sidebar ─────────────────────────────────────────────────── -->
-    <nav class="docs-nav" aria-label="Documentation contents">
-        <a href="/docs.php" class="docs-brand"><img src="/img/wcc-orb.png" alt="" class="wcc-docs-mark" width="22" height="22" decoding="async"> WCC Manual</a>
+    <nav class="docs-nav" aria-label="<?= __e('docs.contents') ?>">
+        <a href="/docs.php" class="docs-brand"><img src="/img/wcc-orb.png" alt="" class="wcc-docs-mark" width="22" height="22" decoding="async"> <?= __e('docs.wcc_manual') ?></a>
         <a href="/login.php" class="docs-home-link">← <?= __e('docs.back_to_login') ?></a>
         <div class="docs-version">
-            Version <?= htmlspecialchars(json_decode(@file_get_contents(__DIR__ . '/version.json'), true)['version'] ?? '1.00') ?>
-            · <?= count($flat) ?> chapters
+            <?= __e('docs.version', ['version' => (string)(json_decode(@file_get_contents(__DIR__ . '/version.json'), true)['version'] ?? '1.00')]) ?>
+            · <?= htmlspecialchars(__n('docs.chapters', count($flat))) ?>
         </div>
 
-        <input type="search" id="docsSearch" class="docs-search" placeholder="Filter chapters…"
-               aria-label="Filter chapters" autocomplete="off">
+        <input type="search" id="docsSearch" class="docs-search" placeholder="<?= __e('docs.filter_placeholder') ?>"
+               aria-label="<?= __e('docs.filter') ?>" autocomplete="off">
 
         <div id="docsNavList">
         <?php foreach ($parts as $part): ?>
-            <div class="docs-part" data-part><?= htmlspecialchars($part['part']) ?></div>
+            <div class="docs-part" data-part><?= htmlspecialchars((string)$part['part']) ?></div>
             <?php foreach ($part['chapters'] as $ch): ?>
-                <a class="docs-link" href="#<?= htmlspecialchars($ch['id']) ?>"
-                   data-target="<?= htmlspecialchars($ch['id']) ?>"
+                <a class="docs-link" href="#<?= htmlspecialchars((string)$ch['id']) ?>"
+                   data-target="<?= htmlspecialchars((string)$ch['id']) ?>"
                    data-search="<?= htmlspecialchars(strtolower($ch['title'] . ' ' . implode(' ', $ch['sections'] ?? []))) ?>">
-                    <span class="num"><?= htmlspecialchars($ch['num']) ?></span><?= htmlspecialchars($ch['title']) ?>
+                    <span class="num"><?= htmlspecialchars((string)$ch['num']) ?></span><?= htmlspecialchars((string)$ch['title']) ?>
                 </a>
                 <?php if (!empty($ch['sections'])): ?>
-                    <div class="docs-sections" data-sections-for="<?= htmlspecialchars($ch['id']) ?>">
+                    <div class="docs-sections" data-sections-for="<?= htmlspecialchars((string)$ch['id']) ?>">
                         <?php foreach ($ch['sections'] as $sid => $stitle): ?>
                             <a href="#<?= htmlspecialchars($sid) ?>" data-target="<?= htmlspecialchars($sid) ?>"><?= htmlspecialchars($stitle) ?></a>
                         <?php endforeach; ?>
@@ -233,18 +255,19 @@ require_once __DIR__ . '/inc/head.php';
         <?php endforeach; ?>
         </div>
 
-        <div id="docsNoMatch" class="text-muted" style="display:none; font-size:var(--fs-sm); padding:8px 4px;">
-            No chapter matches that.
+        <div id="docsNoMatch" class="text-muted" data-cn="<?= WCC_CN ?>" data-css="display:none; font-size:var(--fs-sm); padding:8px 4px;">
+            <?= __e('docs.no_match') ?>
         </div>
     </nav>
 
     <!-- ── Chapters ────────────────────────────────────────────────── -->
     <main class="docs-body">
+    <?= wcc_docs_lang_note() ?>
         <?php foreach ($parts as $part): ?>
             <?php foreach ($part['chapters'] as $ch): ?>
-                <article class="docs-chapter" id="<?= htmlspecialchars($ch['id']) ?>">
-                    <span class="part-tag"><?= htmlspecialchars($part['part']) ?></span>
-                    <h2><span class="num"><?= htmlspecialchars($ch['num']) ?></span><?= htmlspecialchars($ch['title']) ?></h2>
+                <article class="docs-chapter" id="<?= htmlspecialchars((string)$ch['id']) ?>">
+                    <span class="part-tag"><?= htmlspecialchars((string)$part['part']) ?></span>
+                    <h2><span class="num"><?= htmlspecialchars((string)$ch['num']) ?></span><?= htmlspecialchars((string)$ch['title']) ?></h2>
                     <?php
                     $file = __DIR__ . '/docs/chapters/' . $ch['file'] . '.php';
                     if (is_file($file)) {
@@ -252,7 +275,7 @@ require_once __DIR__ . '/inc/head.php';
                     } else {
                         // Registry entry with no file yet — say so plainly rather than
                         // rendering an empty chapter that looks finished.
-                        echo '<div class="docs-empty">This chapter is not written yet.</div>';
+                        echo '<div class="docs-empty">' . __e('docs.not_written') . '</div>';
                     }
                     ?>
                 </article>
@@ -261,8 +284,14 @@ require_once __DIR__ . '/inc/head.php';
     </main>
 </div>
 
-<script>
+<script nonce="<?= WCC_CN ?>">
 (function () {
+    // ── Code examples that scroll sideways can be reached and scrolled from the keyboard (axe, OP-37) ──
+    document.querySelectorAll('.docs-chapter pre').forEach(function (p) {
+        p.tabIndex = 0;   /* every example: a narrower window makes more of them scroll */
+        if (p.scrollWidth > p.clientWidth) { p.setAttribute('role', 'region'); p.setAttribute('aria-label',<?= json_encode(__('a11y.region.code'), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>); }
+    });
+
     // ── Sidebar filter ────────────────────────────────────────────────
     var search = document.getElementById('docsSearch');
     var list   = document.getElementById('docsNavList');

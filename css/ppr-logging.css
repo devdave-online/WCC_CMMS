@@ -1,0 +1,94 @@
+/* Production Performance - the Hour board (_ppr/logging.php), rebuild of 2026-10-13.
+   On top of the CMMS tokens (css/global.css), the People & Competence components (css/pcm.css) and the PPR
+   module's shared pieces (css/ppr-reports.css: KPI tiles, pace chips, toolbar). Only the board's own parts live
+   here. Logical properties throughout, so an RTL page mirrors; colours only from tokens. */
+
+/* ------------------------------------------------------------------ overview */
+.pprl-bulk { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); margin-block-end: var(--space-4); }
+.pprl-bulk .grow { flex: 1 1 auto; }
+.pprl-batch {
+    display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3);
+    margin-block-end: var(--space-4); padding: var(--space-2) var(--space-3);
+    border: 1px dashed var(--panel-border); border-radius: 8px;
+}
+.pprl-batch input[type="text"], .pprl-archive input[type="text"] {
+    flex: 1 1 14em; min-inline-size: 10em; padding: 6px 10px; border-radius: 8px;
+    background: var(--input-bg); border: 1px solid var(--input-border); color: var(--text-primary); font: inherit;
+}
+.pprl-lines input[type="checkbox"] { inline-size: 20px; block-size: 20px; }
+.pprl-lines td .pcm-chip + .pcm-chip { margin-inline-start: 4px; }
+.pprl-meter { display: block; inline-size: 100%; max-inline-size: 11em; block-size: 8px; margin-block-start: 4px; accent-color: var(--success); }
+
+/* ------------------------------------------------------------------ one line */
+.pprl-back { margin: 0 0 var(--space-3); }
+.pprl-sub-h { margin: var(--space-4) 0 var(--space-2); font-size: 1em; color: var(--text-primary); }
+.pprl-closed { margin: var(--space-2) 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; color: var(--text-secondary); }
+.pprl-facts { margin-block-end: var(--space-4); }
+.pprl-facts p { margin: 0 0 4px; }
+.pprl-facts .pcm-notice { margin-block: var(--space-3) 0; }
+.pprl-kpis { margin-block-end: var(--space-4); }
+.pprl-kpis .ppr-kpi-s .ppr-band { margin-inline-end: 6px; }
+.pprl-toolbar { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-2) var(--space-4); margin-block-end: var(--space-3); }
+.pprl-toolbar label { display: flex; flex-direction: column; gap: 4px; font-size: 0.88em; color: var(--text-secondary); }
+.pprl-toolbar label.grow { flex: 1 1 16em; }
+.pprl-toolbar input { padding: 7px 10px; border-radius: 8px; background: var(--input-bg); border: 1px solid var(--input-border); color: var(--text-primary); font: inherit; }
+.pprl-toolbar input[type="number"] { inline-size: 9em; }
+.pprl-how { margin-block-end: var(--space-3); }
+.pprl-how h3 { margin: 0; font-size: 0.95em; color: var(--text-secondary); }
+.pprl-how p { color: var(--text-muted); font-size: 0.9em; margin: 6px 0 0; }
+
+/* ------------------------------------------------------------------ the hour matrix */
+.pprl-matrix td { vertical-align: top; }
+.pprl-matrix input, .pprl-matrix select {
+    padding: 6px 8px; border-radius: 6px; background: var(--input-bg); border: 1px solid var(--input-border);
+    color: var(--text-primary); font: inherit; min-block-size: 36px;
+}
+.pprl-matrix input[type="number"] { inline-size: 5.5em; text-align: end; font-variant-numeric: tabular-nums; }
+.pprl-matrix input[data-f="product"] { inline-size: 12em; }
+.pprl-matrix input[data-f="note"] { inline-size: 10em; }
+.pprl-matrix select { max-inline-size: 12em; }
+.pprl-matrix input:disabled, .pprl-matrix select:disabled { opacity: 0.6; cursor: not-allowed; }
+.pprl-matrix input[aria-invalid="true"] { border-color: var(--danger); }
+.pprl-matrix tr.is-dirty td:first-child { box-shadow: inset 3px 0 0 var(--warning); }
+.pprl-matrix tr.is-current td { background: var(--info-bg); }
+.pprl-matrix .pprl-finds { margin-block-start: 4px; }
+.pprl-matrix .pprl-finds.is-bad { border-color: var(--danger); color: var(--danger); }
+.pprl-st { display: inline-block; margin-block-start: 4px; }
+.pprl-st.is-ok { background: var(--success-bg); color: var(--success); border-color: var(--success-border); }
+.pprl-st.is-now { background: var(--info-bg); color: var(--info); border-color: var(--info-border); }
+.pprl-st.is-missing { background: var(--danger-bg); color: var(--danger); border-color: var(--danger-border); }
+.pprl-st.is-backfilled { background: var(--warning-bg); color: var(--warning); border-color: var(--warning-border); }
+.pprl-actions { margin-block-start: var(--space-5); }
+.pprl-archive { display: inline-flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
+
+/* ------------------------------------------------------------------ start a WorkBlock */
+.pprl-sched { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-block-end: var(--space-3); }
+.pprl-chip { cursor: pointer; font: inherit; font-size: 0.85em; }
+.pprl-chip.is-on { outline: 2px solid var(--text-accent); outline-offset: 1px; }
+.pprl-start select[size] { min-block-size: 9em; }
+
+/* ------------------------------------------------------------------ scrap finds dialog */
+.pprl-finds-rows { display: flex; flex-direction: column; gap: var(--space-3); }
+.pprl-find { border: 1px solid var(--panel-border); border-radius: 8px; padding: var(--space-2) var(--space-3); margin: 0;
+             display: grid; grid-template-columns: 8em 1fr; gap: var(--space-2) var(--space-3); }
+.pprl-find legend { font-weight: 600; color: var(--text-secondary); padding-inline: 4px; }
+.pprl-find label { display: flex; flex-direction: column; gap: 4px; font-size: 0.85em; color: var(--text-secondary); }
+.pprl-find label:last-child { grid-column: 1 / -1; }
+.pprl-find input, .pprl-find select { padding: 7px 9px; border-radius: 6px; background: var(--input-bg); border: 1px solid var(--input-border); color: var(--text-primary); font: inherit; }
+
+/* ------------------------------------------------------------------ phones: one card per hour, big targets */
+@media (max-width: 600px) {
+    .pprl-matrix.pcm-stack tr { padding: var(--space-3) 0; }
+    .pprl-matrix.pcm-stack td { align-items: center; }
+    .pprl-matrix.pcm-stack td:first-child { display: flex; justify-content: space-between; align-items: center; }
+    .pprl-matrix input[type="number"] { inline-size: 7em; min-block-size: 42px; font-size: 1.05em; }
+    .pprl-matrix input[data-f="product"], .pprl-matrix input[data-f="note"], .pprl-matrix select { inline-size: 12em; max-inline-size: 60vw; min-block-size: 42px; }
+    .pprl-matrix .pcm-row-actions { justify-content: flex-end; }
+    .pprl-matrix .pcm-row-actions .pill-btn { min-block-size: 42px; min-inline-size: 7em; }
+    .pprl-matrix tr.is-current { background: var(--info-bg); }
+    .pprl-matrix tr.is-current td { background: transparent; }
+    .pprl-toolbar label, .pprl-toolbar label.grow { flex: 1 1 100%; }
+    .pprl-toolbar input[type="number"] { inline-size: 100%; }
+    .pprl-find { grid-template-columns: 1fr; }
+    .pprl-lines input[type="checkbox"] { inline-size: 24px; block-size: 24px; }
+}

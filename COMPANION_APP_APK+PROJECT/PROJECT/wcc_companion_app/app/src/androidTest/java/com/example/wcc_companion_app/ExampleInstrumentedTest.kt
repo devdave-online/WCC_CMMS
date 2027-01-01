@@ -17,8 +17,10 @@ import org.junit.Assert.*
 class ExampleInstrumentedTest {
     @Test
     fun useAppContext() {
-        // Context of the app under test.
+        // Context of the app under test. The application id has been com.wcc.companion since Open Beta
+        // 1.0.0 (the Kotlin namespace stayed com.example.wcc_companion_app) - CA-13: this asserted the
+        // namespace and failed on every connected run.
         val appContext = InstrumentationRegistry.getInstrumentation().targetContext
-        assertEquals("com.example.wcc_companion_app", appContext.packageName)
+        assertEquals("com.wcc.companion", appContext.packageName)
     }
 }

@@ -14,7 +14,9 @@ data class LocalToolingEntity(
     val category: String?,
     val status: String?,
     val location: String?,
-    val cachedAt: Long = System.currentTimeMillis()
+    val cachedAt: Long = System.currentTimeMillis(),
+    /** CA-73 (database v10): the tool's machine, for the tool page; the next pull fills it */
+    val linkedEquipId: Int? = null,
 ) {
     fun toDto(): ToolingDto = ToolingDto(
         tooling_id = toolingId,
@@ -24,7 +26,8 @@ data class LocalToolingEntity(
         asset_tag = assetTag,
         category = category,
         status = status,
-        location = location
+        location = location,
+        linked_equip_id = linkedEquipId,
     )
 
     companion object {
@@ -38,7 +41,8 @@ data class LocalToolingEntity(
                 assetTag = dto.asset_tag,
                 category = dto.category,
                 status = dto.status,
-                location = dto.location
+                location = dto.location,
+                linkedEquipId = dto.linked_equip_id?.takeIf { it > 0 },
             )
         }
     }

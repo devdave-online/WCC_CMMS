@@ -8,18 +8,22 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowLeft
-import androidx.compose.material.icons.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Swipe
-import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Swipe
+import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material.icons.rounded.SearchOff
+import androidx.compose.material.icons.rounded.TaskAlt
 import androidx.compose.material3.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.*
@@ -27,21 +31,32 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import com.example.wcc_companion_app.ui.theme.localTitle
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import com.example.wcc_companion_app.ui.modules.ModuleSwitchRules
 import com.example.wcc_companion_app.ui.theme.WccError
+import com.example.wcc_companion_app.ui.theme.WccModule
+import com.example.wcc_companion_app.ui.theme.glassSurface
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -52,7 +67,9 @@ data class MmmCategory(
     val title: String,
     val icon: ImageVector,
     val description: String = "",
-    val color: Color
+    val color: Color,
+    /** CA-27: one live line under the title ("2 open · 1 escalated"), from data the rails already hold. */
+    val live: String? = null,
 )
 
 enum class NavDepth {
@@ -68,11 +85,9 @@ private enum class IdleCoachDir {
     LEFT, RIGHT, UP, DOWN
 }
 
-/** Main-menu tap WARN — floor copy until localization strings land. */
-internal const val NAV_SWIPE_WARN =
-    "Navigation is by swiping — tap ? to learn the gestures."
-
 private const val NAV_WARN_DEBOUNCE_MS = 2_500L
+/** The hold ring appears only after this, so an ordinary tap never flashes it. */
+private const val HOLD_RING_DELAY_MS = 250L
 /** How long the icon stays red after the shake (banner matches this). */
 private const val WARN_RED_HOLD_MS = 2_200L
 private const val IDLE_COACH_MS = 5_000L
@@ -196,6 +211,46 @@ private fun resolveTargetIndex(
     return target.coerceIn(0, lastIndex.coerceAtLeast(0))
 }
 
+/**
+ * The width of one item card's slot on the rail (CA-23): 320 dp on a phone in portrait, wider on a
+ * tablet. Item cards size themselves with this instead of a fixed 320 dp.
+ */
+val LocalMmmItemWidth = compositionLocalOf { 320.dp }
+
+/** The rail's item geometry (CA-23) - pure, so it is unit-tested. All values in dp. */
+internal object MmmGeometry {
+    /**
+     * The card slot along the rail. Portrait: a phone keeps 320 (its card is 304, so the next one peeks in);
+     * a tablet gets the CA-27 "Wide card" slot, 590 on an 800 dp Galaxy Tab 11 (card 540), never under 320.
+     * Landscape stacks the cards 172 apart on a phone, 224 on a tablet (CA-27 prototype).
+     */
+    fun itemSpacing(isLandscape: Boolean, screenWidthDp: Float, isTablet: Boolean = !isLandscape && screenWidthDp >= 600f): Float = when {
+        isLandscape -> if (isTablet) 224f else 172f
+        !isTablet -> 320f
+        else -> (screenWidthDp * 0.7375f).coerceIn(320f, 590f)
+    }
+
+    /** Landscape: where the card's slot starts (after the shrunken rail) and its right margin. */
+    const val LANDSCAPE_INSET = 112f
+    const val LANDSCAPE_RIGHT = 24f
+
+    /** A rail position taken at one spacing, as the same ITEM at another (rotation: 320 -> 180). */
+    fun convertScroll(value: Float, fromSpacing: Float, toSpacing: Float): Float =
+        if (fromSpacing <= 0f) 0f else (value / fromSpacing).roundToInt() * toSpacing
+
+    /** Landscape: the focused card's centre - in the band under the filter bar (~120) or the top bar (~56). */
+    fun landscapeCenter(hasFilter: Boolean, screenHeightDp: Float): Float =
+        ((if (hasFilter) 120f else 56f) + screenHeightDp) / 2f
+
+    /**
+     * CA-92 (Redmi A5 landscape, 11 Dec): the card above the focused one reached into the top bar, its title over the
+     * Live pill (CA-86 did this for the icons). A card is whole while its top edge is below [barBottomDp] and gone once
+     * its centre reaches it.
+     */
+    fun underBarAlpha(centreDp: Float, halfHeightDp: Float, barBottomDp: Float): Float =
+        if (halfHeightDp <= 0f) 1f else ((centreDp - barBottomDp) / halfHeightDp).coerceIn(0f, 1f)
+}
+
 @Composable
 fun <T> MmmLayout(
     isDark: Boolean,
@@ -221,6 +276,8 @@ fun <T> MmmLayout(
      * True only for Equipment / Toolings / Inventory.
      */
     hasItemFilterBar: (MmmCategory) -> Boolean = { false },
+    /** CA-109: which list the filter shows. When it changes, the rail starts again at the first card. */
+    itemsKey: Any? = null,
     // Lets the host drive navigation from the top bar (e.g. avatar -> Profile).
     navController: MmmNavController? = null,
     /**
@@ -232,6 +289,33 @@ fun <T> MmmLayout(
     initialCategoryId: String? = null,
     /** Persist last focused category when the rail settles. */
     onCategorySettled: (categoryId: String) -> Unit = {},
+    /**
+     * Holding any main-menu icon for [HOLD_TO_TRIGGER_MS] opens this module knob (DR-01).
+     * Null = holds do nothing. The finger that completed the hold keeps steering the knob.
+     */
+    moduleKnob: ModuleKnobState? = null,
+    /** The module the app is in — its sound ticks the 3-2-1 counter. */
+    currentModule: WccModule = WccModule.DEFAULT,
+    /** What draws behind the menu (the host's module background; CMMS keeps the XMB waves). */
+    background: @Composable () -> Unit = { WccWaveBackground(isDark) },
+    /** CA-19: Profile's access card for PPR / PPCL (null elsewhere), refreshed when Profile opens. */
+    profileModuleAccess: com.example.wcc_companion_app.ui.modules.ModuleAccessView? = null,
+    onProfileOpened: () -> Unit = {},
+    /** CA-04: unsent work for the sign-out warning, and its "Sync now". */
+    profileUnsentCount: suspend () -> Int = { 0 },
+    /** CA-93: the sign-out dialog says a paired phone's pairing ends */
+    profileIsPaired: () -> Boolean = { false },
+    onProfileSyncNow: () -> Unit = {},
+    /**
+     * CA-27: the menu "assembles" (cold start, after sign-in, after a module change): 0..1, read only in
+     * the per-disc graphicsLayer. The host runs it and shares it with the top bar; 1 = at rest.
+     */
+    introProgress: () -> Float = { 1f },
+    /** CA-27: Profile's language row (the language moved there from the top bar). */
+    profileLocale: com.example.wcc_companion_app.data.locale.AppLocale = com.example.wcc_companion_app.data.locale.AppLocale.ENGLISH,
+    onProfileLocaleSelected: (com.example.wcc_companion_app.data.locale.AppLocale) -> Unit = {},
+    /** CA-12: Profile's "Pair this phone" row (hidden when null). */
+    onProfilePairPhone: (() -> Unit)? = null,
 ) {
     var depth by rememberSaveable { mutableStateOf(NavDepth.CATEGORY) }
     var isRefreshing by remember { mutableStateOf(false) }
@@ -258,6 +342,13 @@ fun <T> MmmLayout(
     var lastHapticCatIndex by remember { mutableIntStateOf(-1) }
     var lastHapticItemIndex by remember { mutableIntStateOf(-1) }
 
+    // ── Hold an icon → module knob (DR-01): the held icon drains a ring like Profile's ──
+    var holdIndex by remember { mutableIntStateOf(-1) }
+    val holdProgress = remember { Animatable(1f) }
+    // the second (favourite) counter after 3 s, and who it changes to
+    var holdFavourite by remember { mutableStateOf<WccModule?>(null) }
+    val fastProgress = remember { Animatable(0f) }
+
     // ── Idle coach: 5s quiet on main menu → lean + arrow L→R→U→D ──
     var lastInteractionMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var coachActive by remember { mutableStateOf(false) }
@@ -278,10 +369,30 @@ fun <T> MmmLayout(
         }
     }
 
+    /**
+     * How long nobody has touched the app. David (7 Dec): a touch ANYWHERE counts (an empty spot, the top bar), not
+     * only the menu's own gestures - a tap on an empty spot used to leave the hint playing.
+     */
+    fun quietMs(): Long = minOf(
+        System.currentTimeMillis() - lastInteractionMs,
+        android.os.SystemClock.uptimeMillis() - com.example.wcc_companion_app.ui.perf.MotionIdle.touchStamp()
+    )
+
     fun isStillIdle(): Boolean {
         if (depth != NavDepth.CATEGORY) return false
         if (warnBannerVisible || warnIconIndex >= 0) return false
-        return System.currentTimeMillis() - lastInteractionMs >= IDLE_COACH_MS
+        return quietMs() >= IDLE_COACH_MS
+    }
+
+    /** Waits [ms] but gives up (false) as soon as the app is touched, so a playing hint stops at once. */
+    suspend fun quietDelay(ms: Long): Boolean {
+        val end = System.currentTimeMillis() + ms
+        while (true) {
+            val left = end - System.currentTimeMillis()
+            if (left <= 0L) return true
+            delay(minOf(left, 100L))
+            if (!isStillIdle()) return false
+        }
     }
 
     /**
@@ -334,7 +445,7 @@ fun <T> MmmLayout(
         while (true) {
             // Wait until 5s idle
             while (true) {
-                val remaining = IDLE_COACH_MS - (System.currentTimeMillis() - lastInteractionMs)
+                val remaining = IDLE_COACH_MS - quietMs()
                 if (remaining <= 0L && depth == NavDepth.CATEGORY &&
                     !warnBannerVisible && warnIconIndex < 0
                 ) break
@@ -342,10 +453,18 @@ fun <T> MmmLayout(
                 if (depth != NavDepth.CATEGORY) return@LaunchedEffect
             }
             if (!isStillIdle()) continue
+            // CA-57: no hint once the app's motion has stopped (until the next touch); until then it runs at the
+            // idle frame rate, like everything else that moves while nobody touches the phone
+            if (com.example.wcc_companion_app.ui.perf.MotionIdle.resting()) {
+                com.example.wcc_companion_app.ui.perf.MotionIdle.awaitTouch()
+                lastInteractionMs = System.currentTimeMillis()   // the waking touch starts a fresh 5 s, not a hint at once
+                continue
+            }
 
             coachActive = true
+            kotlinx.coroutines.withContext(com.example.wcc_companion_app.ui.perf.ThrottledFrameClock.around(coroutineContext)) {
             for (dir in IdleCoachDir.entries) {
-                if (!isStillIdle()) break
+                if (!isStillIdle() || com.example.wcc_companion_app.ui.perf.MotionIdle.resting()) break
                 coachDir = dir
                 val (tilt, nx, ny) = when (dir) {
                     IdleCoachDir.LEFT -> Triple(-14f, -18f, 0f)
@@ -359,15 +478,15 @@ fun <T> MmmLayout(
                 launch { coachNudgeX.animateTo(nx, ease) }
                 launch { coachNudgeY.animateTo(ny, ease) }
                 coachArrowAlpha.animateTo(0.55f, tween(400, easing = FastOutSlowInEasing))
-                delay(IDLE_LEAN_MS.toLong() + IDLE_HOLD_MS)
-                if (!isStillIdle()) break
+                if (!quietDelay(IDLE_LEAN_MS.toLong() + IDLE_HOLD_MS)) break   // a touch: snap back now (below)
                 // Settle
                 val settle = tween<Float>(420, easing = FastOutSlowInEasing)
                 launch { coachTilt.animateTo(0f, settle) }
                 launch { coachNudgeX.animateTo(0f, settle) }
                 launch { coachNudgeY.animateTo(0f, settle) }
                 coachArrowAlpha.animateTo(0f, tween(280))
-                delay(420L + IDLE_GAP_MS)
+                if (!quietDelay(420L + IDLE_GAP_MS)) break
+            }
             }
             coachActive = false
             coachTilt.snapTo(0f)
@@ -388,11 +507,29 @@ fun <T> MmmLayout(
     var didRestoreLastRail by rememberSaveable { mutableStateOf(false) }
     var railPersistReady by remember { mutableStateOf(false) }
     
-    val categoryScroll = remember { Animatable(savedCategoryScroll.floatValue) }
-    val itemScroll = remember { Animatable(savedItemScroll.floatValue) }
-    
     val categorySpacing = 160f
-    val itemSpacing = if (isLandscape) 180f else 320f
+    // Portrait cards grow with the screen - a tablet gets "the same layout, roomier" (CA-23); a phone
+    // (411 dp wide) keeps exactly 320. Landscape stacks the cards vertically 180 apart, as before.
+    val isTablet = configuration.smallestScreenWidthDp >= 600
+    val itemSpacing = MmmGeometry.itemSpacing(isLandscape, screenWidth.value, isTablet)   // phone 320 / 172, Galaxy Tab 11 590 / 224
+    // The item position is dp along the rail, so it is only meaningful with the spacing it was taken
+    // at. Rotating changes the spacing (320 -> 180) and used to land on the NEXT item (CA-23): keep the
+    // spacing with the saved position and convert by item index.
+    val savedItemSpacing = rememberSaveable { mutableFloatStateOf(itemSpacing) }
+
+    val categoryScroll = remember { Animatable(savedCategoryScroll.floatValue) }
+    val itemScroll = remember {
+        Animatable(MmmGeometry.convertScroll(savedItemScroll.floatValue, savedItemSpacing.floatValue, itemSpacing))
+    }
+    var itemScrollSpacing by remember { mutableFloatStateOf(itemSpacing) }   // the units itemScroll is in now
+    LaunchedEffect(itemSpacing) {
+        if (itemScrollSpacing != itemSpacing) {          // changed without a rebuild (window resize)
+            itemScroll.snapTo(MmmGeometry.convertScroll(itemScroll.value, itemScrollSpacing, itemSpacing))
+            itemScrollSpacing = itemSpacing
+        }
+        savedItemScroll.floatValue = itemScroll.value
+        savedItemSpacing.floatValue = itemSpacing
+    }
 
     // Cold start: restore last rail from prefs once (SavedState already covers rotation).
     LaunchedEffect(categories, initialCategoryId) {
@@ -429,7 +566,27 @@ fun <T> MmmLayout(
     val currentCategory = categories.getOrNull(focusedCategoryIndex.value) ?: categories.first()
     val items = itemsProvider(currentCategory)
     
-    val focusedItemIndex = remember(items.size, itemScroll.value) {
+    // CA-109: another list was picked (All / Mine / Later) - its first card, not the place in the list before.
+    // Stands before the slide-back below, which then finds nothing to do.
+    var shownItemsKey by remember { mutableStateOf(itemsKey) }
+    LaunchedEffect(itemsKey) {
+        if (shownItemsKey != itemsKey) {
+            shownItemsKey = itemsKey
+            itemScroll.snapTo(0f)
+            savedItemScroll.floatValue = 0f
+        }
+    }
+
+    // CA-67 (Redmi, 11 Dec): the focused card went away (a refused checklist registered again, a ticket closed
+    // elsewhere) - the rail stayed past its last card and showed nothing; it slides back to the last one
+    LaunchedEffect(items.size, itemSpacing) {
+        val last = (items.size - 1) * itemSpacing
+        if (items.isNotEmpty() && itemScroll.value > last + 1f) itemScroll.animateTo(last)
+    }
+
+    // CA-28: keyed on the size and spacing only - itemScroll.value as a key made the whole layout
+    // recompose every scroll frame; the derived state below already tracks the scroll
+    val focusedItemIndex = remember(items.size, itemSpacing) {
         derivedStateOf {
             if (items.isEmpty()) 0 else (itemScroll.value / itemSpacing).roundToInt().coerceIn(0, items.size - 1)
         }
@@ -447,7 +604,7 @@ fun <T> MmmLayout(
             NavDepth.MY_SHIFT -> if (isLandscape) (screenHeight / 2 + 100.dp) else 0.dp
             NavDepth.SEARCH -> if (isLandscape) -(screenHeight / 2 + 100.dp) else 0.dp
         },
-        animationSpec = spring(dampingRatio = 0.8f, stiffness = 100f),
+        animationSpec = spring(dampingRatio = com.example.wcc_companion_app.ui.theme.WccMotion.WARP_DAMPING, stiffness = com.example.wcc_companion_app.ui.theme.WccMotion.WARP_STIFFNESS),
         label = "warp_y"
     )
 
@@ -459,13 +616,13 @@ fun <T> MmmLayout(
             NavDepth.MY_SHIFT -> if (isLandscape) 0.dp else (screenWidth / 2 + 100.dp)
             NavDepth.SEARCH -> if (isLandscape) 0.dp else -(screenWidth / 2 + 100.dp)
         },
-        animationSpec = spring(dampingRatio = 0.8f, stiffness = 100f),
+        animationSpec = spring(dampingRatio = com.example.wcc_companion_app.ui.theme.WccMotion.WARP_DAMPING, stiffness = com.example.wcc_companion_app.ui.theme.WccMotion.WARP_STIFFNESS),
         label = "warp_x"
     )
     
     val warpScale by animateFloatAsState(
         targetValue = if (depth == NavDepth.CATEGORY) 1f else 0.6f,
-        animationSpec = spring(dampingRatio = 0.8f, stiffness = 100f),
+        animationSpec = spring(dampingRatio = com.example.wcc_companion_app.ui.theme.WccMotion.WARP_DAMPING, stiffness = com.example.wcc_companion_app.ui.theme.WccMotion.WARP_STIFFNESS),
         label = "warp_scale"
     )
 
@@ -742,7 +899,7 @@ fun <T> MmmLayout(
                 } else Modifier
             )
     ) {
-        WccWaveBackground(isDark)
+        background()
 
         // Prefer host-injected ProfileViewModel (same instance as My Shift / MainMmmScreen).
         val resolvedProfileVm = profileViewModel
@@ -751,6 +908,8 @@ fun <T> MmmLayout(
         val profileAchievements by resolvedProfileVm.achievements.collectAsState()
         val profileAchievementsError by resolvedProfileVm.achievementsError.collectAsState()
         val hapticsEnabled by resolvedProfileVm.hapticsEnabled.collectAsState()
+        val soundEnabled by resolvedProfileVm.soundEnabled.collectAsState()
+        val knobOnLeft by resolvedProfileVm.knobOnLeft.collectAsState()
         val biometricLockEnabled by resolvedProfileVm.biometricLockEnabled.collectAsState()
         val biometricAvailable = remember(context) {
             com.example.wcc_companion_app.data.security.DeviceBiometricLock.canAuthenticate(context)
@@ -764,6 +923,7 @@ fun <T> MmmLayout(
             if (depth == NavDepth.PROFILE || depth == NavDepth.MY_SHIFT) {
                 resolvedProfileVm.refresh()
             }
+            if (depth == NavDepth.PROFILE) onProfileOpened()
         }
 
         // Profile enter/exit:
@@ -772,13 +932,14 @@ fun <T> MmmLayout(
         //               swipe LEFT closes → slide out to the left
         AnimatedVisibility(
             visible = depth == NavDepth.PROFILE,
-            enter = fadeIn(tween(350)) + (
-                if (isLandscape) slideInHorizontally(animationSpec = tween(350)) { -it }
-                else slideInVertically(animationSpec = tween(400)) { -it }
+            // CA-27 "Polished": 340 ms emphasized in, 240 ms out
+            enter = fadeIn(tween(com.example.wcc_companion_app.ui.theme.WccMotion.PANEL_IN_MS)) + (
+                if (isLandscape) slideInHorizontally(animationSpec = tween(com.example.wcc_companion_app.ui.theme.WccMotion.PANEL_IN_MS, easing = com.example.wcc_companion_app.ui.theme.WccMotion.Emphasized)) { -it }
+                else slideInVertically(animationSpec = tween(com.example.wcc_companion_app.ui.theme.WccMotion.PANEL_IN_MS, easing = com.example.wcc_companion_app.ui.theme.WccMotion.Emphasized)) { -it }
             ),
-            exit = fadeOut(tween(300)) + (
-                if (isLandscape) slideOutHorizontally(animationSpec = tween(300)) { -it }
-                else slideOutVertically(animationSpec = tween(400)) { -it }
+            exit = fadeOut(tween(com.example.wcc_companion_app.ui.theme.WccMotion.PANEL_OUT_MS)) + (
+                if (isLandscape) slideOutHorizontally(animationSpec = tween(com.example.wcc_companion_app.ui.theme.WccMotion.PANEL_OUT_MS, easing = com.example.wcc_companion_app.ui.theme.WccMotion.EmphasizedAccel)) { -it }
+                else slideOutVertically(animationSpec = tween(com.example.wcc_companion_app.ui.theme.WccMotion.PANEL_OUT_MS, easing = com.example.wcc_companion_app.ui.theme.WccMotion.EmphasizedAccel)) { -it }
             ),
             modifier = Modifier.fillMaxSize()
         ) {
@@ -790,6 +951,10 @@ fun <T> MmmLayout(
                 onLogout = onLogout,
                 hapticsEnabled = hapticsEnabled,
                 onHapticsEnabledChange = { resolvedProfileVm.setHapticsEnabled(it) },
+                soundEnabled = soundEnabled,
+                onSoundEnabledChange = { resolvedProfileVm.setSoundEnabled(it) },
+                knobOnLeft = knobOnLeft,
+                onKnobOnLeftChange = { resolvedProfileVm.setKnobOnLeft(it) },
                 biometricLockEnabled = biometricLockEnabled,
                 biometricAvailable = biometricAvailable,
                 biometricStatusLabel = biometricStatusLabel,
@@ -802,8 +967,8 @@ fun <T> MmmLayout(
                         if (act != null && biometricAvailable) {
                             com.example.wcc_companion_app.data.security.DeviceBiometricLock.prompt(
                                 activity = act,
-                                title = "Enable app lock",
-                                subtitle = "Confirm once — stays on this handset only",
+                                title = com.example.wcc_companion_app.ui.modules.ModuleText.s(com.example.wcc_companion_app.R.string.ui_lock_enable_title),
+                                subtitle = com.example.wcc_companion_app.ui.modules.ModuleText.s(com.example.wcc_companion_app.R.string.ui_lock_enable_sub),
                                 onSuccess = {
                                     resolvedProfileVm.setBiometricLockEnabled(true)
                                     com.example.wcc_companion_app.data.security.DeviceBiometricLock
@@ -814,6 +979,13 @@ fun <T> MmmLayout(
                     }
                 },
                 onOpenMyWork = { depth = NavDepth.MY_SHIFT },
+                moduleAccess = profileModuleAccess,
+                unsentCount = profileUnsentCount,
+                isPaired = profileIsPaired,
+                onSyncNow = onProfileSyncNow,
+                currentLocale = profileLocale,
+                onLocaleSelected = onProfileLocaleSelected,
+                onPairPhone = onProfilePairPhone,
             )
         }
 
@@ -822,10 +994,10 @@ fun <T> MmmLayout(
         // in landscape — matching the direction the user overscrolled from.
         AnimatedVisibility(
             visible = depth == NavDepth.MY_SHIFT,
-            enter = fadeIn(tween(350)) + (if (isLandscape) slideInVertically(initialOffsetY = { -it })
-                                          else slideInHorizontally(initialOffsetX = { -it })),
-            exit = fadeOut(tween(300)) + (if (isLandscape) slideOutVertically(targetOffsetY = { -it })
-                                          else slideOutHorizontally(targetOffsetX = { -it })),
+            enter = fadeIn(tween(com.example.wcc_companion_app.ui.theme.WccMotion.PANEL_IN_MS)) + (if (isLandscape) slideInVertically(tween(com.example.wcc_companion_app.ui.theme.WccMotion.PANEL_IN_MS, easing = com.example.wcc_companion_app.ui.theme.WccMotion.Emphasized), initialOffsetY = { -it })
+                                          else slideInHorizontally(tween(com.example.wcc_companion_app.ui.theme.WccMotion.PANEL_IN_MS, easing = com.example.wcc_companion_app.ui.theme.WccMotion.Emphasized), initialOffsetX = { -it })),
+            exit = fadeOut(tween(com.example.wcc_companion_app.ui.theme.WccMotion.PANEL_OUT_MS)) + (if (isLandscape) slideOutVertically(tween(com.example.wcc_companion_app.ui.theme.WccMotion.PANEL_OUT_MS, easing = com.example.wcc_companion_app.ui.theme.WccMotion.EmphasizedAccel), targetOffsetY = { -it })
+                                          else slideOutHorizontally(tween(com.example.wcc_companion_app.ui.theme.WccMotion.PANEL_OUT_MS, easing = com.example.wcc_companion_app.ui.theme.WccMotion.EmphasizedAccel), targetOffsetX = { -it })),
             modifier = Modifier.fillMaxSize()
         ) {
             myShiftContent { depth = NavDepth.CATEGORY }
@@ -834,10 +1006,10 @@ fun <T> MmmLayout(
         // ── RAIL-END PANEL: SEARCH & SCAN ──
         AnimatedVisibility(
             visible = depth == NavDepth.SEARCH,
-            enter = fadeIn(tween(350)) + (if (isLandscape) slideInVertically(initialOffsetY = { it })
-                                          else slideInHorizontally(initialOffsetX = { it })),
-            exit = fadeOut(tween(300)) + (if (isLandscape) slideOutVertically(targetOffsetY = { it })
-                                          else slideOutHorizontally(targetOffsetX = { it })),
+            enter = fadeIn(tween(com.example.wcc_companion_app.ui.theme.WccMotion.PANEL_IN_MS)) + (if (isLandscape) slideInVertically(tween(com.example.wcc_companion_app.ui.theme.WccMotion.PANEL_IN_MS, easing = com.example.wcc_companion_app.ui.theme.WccMotion.Emphasized), initialOffsetY = { it })
+                                          else slideInHorizontally(tween(com.example.wcc_companion_app.ui.theme.WccMotion.PANEL_IN_MS, easing = com.example.wcc_companion_app.ui.theme.WccMotion.Emphasized), initialOffsetX = { it })),
+            exit = fadeOut(tween(com.example.wcc_companion_app.ui.theme.WccMotion.PANEL_OUT_MS)) + (if (isLandscape) slideOutVertically(tween(com.example.wcc_companion_app.ui.theme.WccMotion.PANEL_OUT_MS, easing = com.example.wcc_companion_app.ui.theme.WccMotion.EmphasizedAccel), targetOffsetY = { it })
+                                          else slideOutHorizontally(tween(com.example.wcc_companion_app.ui.theme.WccMotion.PANEL_OUT_MS, easing = com.example.wcc_companion_app.ui.theme.WccMotion.EmphasizedAccel), targetOffsetX = { it })),
             modifier = Modifier.fillMaxSize()
         ) {
             searchContent { depth = NavDepth.CATEGORY }
@@ -845,8 +1017,11 @@ fun <T> MmmLayout(
 
         AnimatedVisibility(
             visible = depth == NavDepth.ITEM,
-            enter = fadeIn(tween(600)) + slideInVertically(initialOffsetY = { it / 3 }),
-            exit = fadeOut(tween(500)) + slideOutVertically(targetOffsetY = { it / 3 })
+            // CA-27 "Polished": the cards rise 24 dp while fading in (was a 600 ms fade + a third of the screen)
+            enter = fadeIn(tween(com.example.wcc_companion_app.ui.theme.WccMotion.ITEMS_IN_MS)) + slideInVertically(tween(com.example.wcc_companion_app.ui.theme.WccMotion.ITEMS_IN_MS, easing = com.example.wcc_companion_app.ui.theme.WccMotion.Emphasized),
+                initialOffsetY = { (com.example.wcc_companion_app.ui.theme.WccMotion.ITEMS_RISE_DP * densityScale).toInt() }),
+            exit = fadeOut(tween(com.example.wcc_companion_app.ui.theme.WccMotion.ITEMS_OUT_MS)) + slideOutVertically(tween(com.example.wcc_companion_app.ui.theme.WccMotion.ITEMS_OUT_MS, easing = com.example.wcc_companion_app.ui.theme.WccMotion.EmphasizedAccel),
+                targetOffsetY = { (com.example.wcc_companion_app.ui.theme.WccMotion.ITEMS_RISE_DP * 0.66f * densityScale).toInt() })
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
                 AnimatedVisibility(
@@ -865,8 +1040,8 @@ fun <T> MmmLayout(
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha=0.5f))
                     ) {
                         Icon(
-                            Icons.Default.Refresh,
-                            contentDescription = "Refreshing",
+                            Icons.Rounded.Refresh,
+                            contentDescription = com.example.wcc_companion_app.ui.modules.ModuleText.s(com.example.wcc_companion_app.R.string.ui_nav_refreshing),
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.padding(12.dp).rotate(rotation)
                         )
@@ -891,31 +1066,41 @@ fun <T> MmmLayout(
                         modifier = Modifier
                             .align(if (isLandscape) Alignment.TopStart else Alignment.TopCenter)
                             .zIndex(2f)
-                            .padding(top = if (isLandscape) 16.dp else portraitSearchTop)
+                            // landscape: below the top bar (status bar + 8 + 40 + 8 dp), not over its chips (CA-23)
+                            .padding(top = if (isLandscape) 64.dp else portraitSearchTop)
                     ) {
                         itemFilterBar(currentCategory)
                     }
                 }
 
                 if (items.isEmpty()) {
-                    Surface(
-                        modifier = Modifier.align(Alignment.Center).padding(horizontal = 48.dp),
-                        shape = RoundedCornerShape(24.dp),
-                        color = if (isDark) Color.Black.copy(alpha = 0.3f) else Color.White.copy(alpha = 0.3f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.15f))
+                    val emptyGlass = com.example.wcc_companion_app.ui.theme.LocalWccGlass.current
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .padding(horizontal = 48.dp)
+                            .glassSurface(emptyGlass, RoundedCornerShape(24.dp), elevation = 8.dp)
                     ) {
-                        Text(
-                            when (currentCategory.id) {
-                                "equipment", "toolings", "inventory" ->
-                                    "Nothing here — swipe down to leave, or adjust the filter"
-                                else ->
-                                    "All clear on the workshop floor"
-                            },
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
-                            style = MaterialTheme.typography.bodyLarge,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(32.dp)
-                        )
+                        val filtered = currentCategory.id in setOf("equipment", "toolings", "inventory")
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.padding(horizontal = 28.dp, vertical = 24.dp)
+                        ) {
+                            com.example.wcc_companion_app.ui.components.WccIconTile(
+                                if (filtered) Icons.Rounded.SearchOff
+                                else Icons.Rounded.TaskAlt,
+                                if (filtered) com.example.wcc_companion_app.ui.theme.WccStatus.Grey
+                                else com.example.wcc_companion_app.ui.theme.WccStatus.Green,
+                                size = 48.dp, glyph = 26.dp
+                            )
+                            Text(
+                                if (filtered) com.example.wcc_companion_app.ui.modules.ModuleText.s(com.example.wcc_companion_app.R.string.ui_empty_filtered) else com.example.wcc_companion_app.ui.modules.ModuleText.s(com.example.wcc_companion_app.R.string.ui_empty_clear),
+                                color = emptyGlass.text2,
+                                style = com.example.wcc_companion_app.ui.theme.LocalWccType.current.body,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(top = 14.dp)
+                            )
+                        }
                     }
                 } else {
                     Surface(
@@ -937,39 +1122,54 @@ fun <T> MmmLayout(
                                     .navigationBarsPadding()
                             )
                     ) {
+                        // CA-92: where the chrome ends for a card - the top bar (~64 under the status bar), or the
+                        // filter bar under it (~120)
+                        val cardBarBottomDp = with(androidx.compose.ui.platform.LocalDensity.current) {
+                            androidx.compose.foundation.layout.WindowInsets.statusBars.getTop(this).toDp().value
+                        } + if (hasFilter) 120f else 64f
                         val focusIdx = focusedItemIndex.value
                         val composeFrom = (focusIdx - 2).coerceAtLeast(0)
                         val composeTo = (focusIdx + 2).coerceAtMost(items.lastIndex)
+                        // CA-28: the scroll is read only in placement (offset) and the layer (scale / alpha),
+                        // so swiping the cards no longer recomposes this layout every frame; and the key is
+                        // OUTSIDE each card's box, so a step from one card to the next moves the four that
+                        // stay instead of rebuilding all five.
                         for (index in composeFrom..composeTo) {
+                          androidx.compose.runtime.key(index) {
                             val item = items[index]
-                            val distance = abs(itemScroll.value / itemSpacing - index)
                             val isFocused = focusIdx == index
-                            
-                            val itemScale = (1.0f - (distance * 0.15f)).coerceIn(0.7f, 1.0f)
-                            val itemAlpha = (1.0f - (distance * 0.3f)).coerceIn(0f, 1.0f)
-                            
-                            val scrollOffset = if (isLandscape) (screenHeight.value / 2) - (itemSpacing / 2) + (index * itemSpacing - itemScroll.value)
-                                               else (screenWidth.value / 2) - (itemSpacing / 2) + (index * itemSpacing - itemScroll.value)
 
-                            val landscapeRailInset = 120f
-                            val landscapeCardWidth = (screenWidth.value - (landscapeRailInset + 40f))
+                            // landscape: centred in the band under the chrome - the filter bar ends ~120 dp
+                            // down (64 + 56), the top bar ~56 - not on the whole height, where the card met it
+                            val landscapeCenter = MmmGeometry.landscapeCenter(hasFilter, screenHeight.value)
+
+                            val landscapeRailInset = MmmGeometry.LANDSCAPE_INSET
+                            val landscapeCardWidth = (screenWidth.value - (landscapeRailInset + MmmGeometry.LANDSCAPE_RIGHT))
                                 .coerceAtLeast(280f)
 
                             val itemWidth = if (isLandscape) landscapeCardWidth.dp else itemSpacing.dp
-                            val xPos = if (isLandscape) landscapeRailInset.dp else scrollOffset.dp
-                            val yPos = if (isLandscape) scrollOffset.dp else 0.dp
+                            // Landscape: the box is 92% of the screen tall with its card centred inside, so
+                            // it is placed CENTRED on its slot. It used to start at the slot, which put the
+                            // focused card at 0.96 H - 90 (low on a phone, near the bottom on a tablet).
+                            val landscapeBoxHeight = screenHeight.value * 0.92f
 
-                            if (itemAlpha > 0.05f) {
+                            // (the old `if (itemAlpha > 0.05f)` could never be false inside the ±2 window)
                                 Box(
                                     modifier = Modifier
-                                        .offset { IntOffset(xPos.roundToPx(), yPos.roundToPx()) }
+                                        .offset {
+                                            val scrollOffset = if (isLandscape) landscapeCenter - (itemSpacing / 2) + (index * itemSpacing - itemScroll.value)
+                                                               else (screenWidth.value / 2) - (itemSpacing / 2) + (index * itemSpacing - itemScroll.value)
+                                            val xDp = if (isLandscape) landscapeRailInset else scrollOffset
+                                            val yDp = if (isLandscape) scrollOffset + itemSpacing / 2f - landscapeBoxHeight / 2f else 0f
+                                            IntOffset(xDp.dp.roundToPx(), yDp.dp.roundToPx())
+                                        }
                                         .width(itemWidth)
                                         .then(
                                             if (isLandscape) {
                                                 // Cap height so history/tall rows never paint under the
                                                 // gesture nav bar (scale shrinks visual, not layout budget).
                                                 Modifier
-                                                    .fillMaxHeight(0.92f)
+                                                    .height(landscapeBoxHeight.dp)
                                                     .navigationBarsPadding()
                                                     .wrapContentHeight(align = Alignment.CenterVertically)
                                             } else {
@@ -977,9 +1177,17 @@ fun <T> MmmLayout(
                                             }
                                         )
                                         .graphicsLayer {
+                                            val distance = abs(itemScroll.value / itemSpacing - index)
+                                            val itemScale = (1.0f - (distance * 0.15f)).coerceIn(0.7f, 1.0f)
                                             scaleX = itemScale
                                             scaleY = itemScale
-                                            alpha = itemAlpha
+                                            // CA-92: in landscape a card fades out as it slides under the top bar
+                                            val underBar = if (!isLandscape) 1f else MmmGeometry.underBarAlpha(
+                                                centreDp = landscapeCenter + (index * itemSpacing - itemScroll.value),
+                                                halfHeightDp = size.height / density / 2f * itemScale,
+                                                barBottomDp = cardBarBottomDp,
+                                            )
+                                            alpha = (1.0f - (distance * 0.3f)).coerceIn(0f, 1.0f) * underBar
                                             clip = isLandscape
                                         }
                                         .clickable(
@@ -987,6 +1195,7 @@ fun <T> MmmLayout(
                                             interactionSource = remember { MutableInteractionSource() }
                                         ) {
                                             if (isFocused) {
+                                                DetailOrigin.armFromFocused()   // CA-27: the sheet grows out of this card
                                                 onItemSelected(item)
                                             } else {
                                                 scope.launch { itemScroll.animateTo(index * itemSpacing) }
@@ -998,11 +1207,11 @@ fun <T> MmmLayout(
                                         else -> Alignment.Center
                                     }
                                 ) {
-                                    androidx.compose.runtime.key(index) {
+                                    CompositionLocalProvider(LocalMmmItemWidth provides itemWidth) {
                                         itemContent(item, isFocused)
                                     }
                                 }
-                            }
+                          }
                         }
                     }
                 }
@@ -1011,65 +1220,91 @@ fun <T> MmmLayout(
 
         // Category rail (shrinks / slides when entering ITEM — old style, keep visible).
         // PERF: one shared breathe transition (was N infinite loops — one per category icon).
-        val categoryBreathe by rememberInfiniteTransition(label = "cat_breathe").animateFloat(
-            initialValue = 1f,
-            targetValue = 1.04f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(1500, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "cat_breathe"
+        // CA-28: a State, read only while drawing the disc - reading it here recomposed and re-measured
+        // this whole layout every frame at rest, forever (and at full focus the disc is capped by its
+        // 129 dp slot, so the breathe never even showed there).
+        // CA-57: on the app's motion clock, so it rests with the rest of the app when idle
+        val categoryBreathe = com.example.wcc_companion_app.ui.perf.motionPingPong(
+            1f,
+            1f + com.example.wcc_companion_app.ui.theme.WccMotion.BREATHE_AMP,
+            com.example.wcc_companion_app.ui.theme.WccMotion.BREATHE_MS,
+            FastOutSlowInEasing
         )
         val focusedCatIdx = focusedCategoryIndex.value
 
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .offset(x = warpOffsetX, y = warpOffsetY)
+                // CA-28: read in placement, not composition (the depth spring ran ~150 full recompositions)
+                .offset { IntOffset(warpOffsetX.roundToPx(), warpOffsetY.roundToPx()) }
                 .graphicsLayer {
                     scaleX = warpScale
                     scaleY = warpScale
                     clip = false
+                    // the module switcher owns the screen: the menu steps back behind it
+                    alpha = if (moduleKnob?.isOpen == true) 0f else 1f
                 }
         ) {
             // Virtualize category icons (±2).
             val catFrom = (focusedCatIdx - 2).coerceAtLeast(0)
             val catTo = (focusedCatIdx + 2).coerceAtMost(categories.lastIndex)
 
-            // Focused disc center in dp (same units as screenWidthDp / categorySpacing).
-            val focusScrollOff = if (isLandscape) {
-                (screenHeight.value / 2) - (categorySpacing / 2) +
-                    (focusedCatIdx * categorySpacing - categoryScroll.value)
+            // CA-28: everything that follows the rail's scroll is computed by these helpers, and they are
+            // called ONLY from placement (offset {}), layer (graphicsLayer {}) and draw lambdas - never
+            // during composition - so a category swipe redraws the discs instead of recomposing and
+            // re-measuring this layout every frame.
+            /** Disc [i]'s rail position in dp along the rail axis (same units as screenWidthDp / categorySpacing). */
+            fun railOffsetDp(i: Int): Float = if (isLandscape) {
+                (screenHeight.value / 2) - (categorySpacing / 2) + (i * categorySpacing - categoryScroll.value)
             } else {
-                (screenWidth.value / 2) - (categorySpacing / 2) +
-                    (focusedCatIdx * categorySpacing - categoryScroll.value)
+                (screenWidth.value / 2) - (categorySpacing / 2) + (i * categorySpacing - categoryScroll.value)
             }
-            val focusItemXDp = if (isLandscape) 80f else focusScrollOff
-            val focusItemYDp = if (isLandscape) focusScrollOff else (screenHeight.value / 2f - 60f)
+            fun railDistance(i: Int): Float = abs(categoryScroll.value / categorySpacing - i)
+            fun railScale(i: Int): Float = (CAT_SCALE_MAX - (railDistance(i) * 0.5f)).coerceIn(CAT_SCALE_MIN, CAT_SCALE_MAX)
+            fun railFocus(i: Int): Float = if (depth == NavDepth.CATEGORY) (1f - railDistance(i)).coerceIn(0f, 1f) else 0f
             // coachNudge* is in px — convert when placing the arrow.
             val density = androidx.compose.ui.platform.LocalDensity.current
+            // CA-86 (Redmi A5 landscape, 10 Dec): a phone is ~360 dp tall in landscape, so the icon above the focused one
+            // sat in the top bar, over the Live pill. The top bar ends ~64 dp under the status bar; an icon fades out as
+            // it slides under it.
+            val barBottomDp = with(density) { androidx.compose.foundation.layout.WindowInsets.statusBars.getTop(this).toDp().value } + 64f
+            fun underBar(i: Int): Float = if (!isLandscape) 1f else
+                ((railOffsetDp(i) + CAT_DISC_SLOT / 2f - barBottomDp) / (CAT_DISC_SLOT / 2f)).coerceIn(0f, 1f)
+
+            // A quick tap on an icon (was a .clickable; the hold detector below replaced it).
+            fun onCategoryDiscTap(index: Int) {
+                bumpIdle()
+                val focused = focusedCategoryIndex.value
+                if (index == focused) {
+                    // Always rumble on dead open-tap (re-fireable).
+                    // Banner/red is debounced so rapid re-taps don't spam UI.
+                    WccHaptics.warn(haptic, context)
+                    warnIconIndex = index
+                    val now = System.currentTimeMillis()
+                    if (now - lastNavWarnAtMs >= NAV_WARN_DEBOUNCE_MS) {
+                        lastNavWarnAtMs = now
+                        warnBannerVisible = true
+                    }
+                } else {
+                    WccHaptics.select(haptic, context)
+                    scope.launch {
+                        categoryScroll.animateTo(
+                            targetValue = index * categorySpacing,
+                            animationSpec = snapSpec,
+                        )
+                        savedCategoryScroll.floatValue = index * categorySpacing
+                    }
+                }
+            }
 
             for (index in catFrom..catTo) {
+              androidx.compose.runtime.key(index) {
                 val category = categories[index]
-                val distance = abs(categoryScroll.value / categorySpacing - index)
-
-                val scale = (CAT_SCALE_MAX - (distance * 0.5f)).coerceIn(CAT_SCALE_MIN, CAT_SCALE_MAX)
-                val alpha = (1.0f - (distance * 0.4f)).coerceIn(0.2f, 1.0f)
-
-                val scrollOffset = if (isLandscape) {
-                    (screenHeight.value / 2) - (categorySpacing / 2) +
-                        (index * categorySpacing - categoryScroll.value)
-                } else {
-                    (screenWidth.value / 2) - (categorySpacing / 2) +
-                        (index * categorySpacing - categoryScroll.value)
-                }
-
-                val xPos = if (isLandscape) 80.dp else scrollOffset.dp
-                // Original vertical anchor (top of item column).
-                val yPos = if (isLandscape) scrollOffset.dp else (screenHeight.value / 2 - 60f).dp
-
                 val isFocusedCatLayer = depth == NavDepth.CATEGORY
-                val focusRatio = if (isFocusedCatLayer) (1f - distance).coerceIn(0f, 1f) else 0f
+                // the title shows only near focus: this flips when crossing the threshold, not every frame
+                val showTitle by remember(index, isFocusedCatLayer, categorySpacing) {
+                    derivedStateOf { isFocusedCatLayer && abs(categoryScroll.value / categorySpacing - index) < 0.99f }
+                }
 
                 val primaryColor = MaterialTheme.colorScheme.primary
                 val isWarnIcon = warnIconIndex == index && depth == NavDepth.CATEGORY
@@ -1083,139 +1318,379 @@ fun <T> MmmLayout(
                     isDark -> Color.Black.copy(alpha = 0.15f)
                     else -> Color.White.copy(alpha = 0.25f)
                 }
-                val borderColor = if (isWarnIcon) {
-                    WccError
-                } else {
-                    primaryColor.copy(alpha = 0.2f + (0.8f * focusRatio))
-                }
-                val iconTint = if (isWarnIcon) {
-                    WccError
-                } else {
-                    primaryColor.copy(alpha = 0.5f + (0.5f * focusRatio))
-                }
-                // Original pre-scale glyph metrics (match first good MMM look).
-                val borderWidth = if (isWarnIcon) 3.dp else (1f + focusRatio).dp
-                val iconSize = (32f + 10f * focusRatio).dp
-
-                val breathe = if (focusRatio > 0.5f) {
-                    1f + (focusRatio * (categoryBreathe - 1f))
-                } else {
-                    1f
-                }
+                // Original pre-scale glyph metrics (match first good MMM look), now as functions of the
+                // focus so they can be evaluated where they are drawn:
+                //   border alpha 0.2 + 0.8 f, border width 1 + f dp (3 dp warned), icon 32 + 10 f dp at
+                //   alpha 0.5 + 0.5 f, disc CAT_DISC_BASE x scale x breathe (f > 0.5) x warn boost.
                 val warnBoost = if (isWarnIcon) 1.06f else 1f
-                // Layout size = visual size → no graphicsLayer scale-up → no crop.
-                val discSizeDp = (CAT_DISC_BASE * scale * breathe * warnBoost).dp
-
-                val shakePx = if (isWarnIcon) warnShake.value else 0f
-                val coachNx = if (isCoachFocus) coachNudgeX.value else 0f
-                val coachNy = if (isCoachFocus) coachNudgeY.value else 0f
-                val coachRot = if (isCoachFocus) coachTilt.value else 0f
-
-                // Title grows with focus the same way the old graphicsLayer scale did
-                // (titleMedium ~16sp × scale), without scaling the whole column in a layer.
-                val titleSp = (16f * scale).sp
+                /** The disc's visual diameter in dp - capped by its slot, exactly as `.size()` inside the slot was. */
+                fun discDiameterDp(): Float =
+                    (CAT_DISC_BASE * railScale(index) * warnBoost).coerceAtMost(CAT_DISC_SLOT)
+                /** CA-27: the focused disc breathes in its layer (1.025 over 2.6 s), so the slot no longer caps it. */
+                fun breatheScale(): Float {
+                    val f = railFocus(index)
+                    return if (f > 0.5f) 1f + (f * (categoryBreathe.value - 1f)) else 1f
+                }
 
                 Box(
                     modifier = Modifier
                         .offset {
+                            val o = railOffsetDp(index)
+                            val xDp = if (isLandscape) 80f else o
+                            // Original vertical anchor (top of item column).
+                            val yDp = if (isLandscape) o else (screenHeight.value / 2 - 60f)
+                            val shakePx = if (isWarnIcon) warnShake.value else 0f
+                            val coachNx = if (isCoachFocus) coachNudgeX.value else 0f
+                            val coachNy = if (isCoachFocus) coachNudgeY.value else 0f
                             IntOffset(
-                                xPos.roundToPx() + shakePx.roundToInt() + coachNx.roundToInt(),
-                                yPos.roundToPx() + coachNy.roundToInt()
+                                xDp.dp.roundToPx() + shakePx.roundToInt() + coachNx.roundToInt(),
+                                yDp.dp.roundToPx() + coachNy.roundToInt()
                             )
                         }
                         .width(categorySpacing.dp)
                         .wrapContentHeight()
+                        // The one per-disc layer (alpha by distance, warn shake / coach tilt). CA-27's
+                        // "assemble" adds its factors here.
                         .graphicsLayer {
-                            this.alpha = alpha
+                            // CA-27 assemble: discs arrive from the focused one outwards, smaller and lower
+                            val ip = com.example.wcc_companion_app.ui.theme.WccMotion.assembleFor(introProgress(), abs(index - focusedCategoryIndex.value))
+                            this.alpha = (1.0f - (railDistance(index) * 0.4f)).coerceIn(0.2f, 1.0f) * ip * underBar(index)
+                            val sc = com.example.wcc_companion_app.ui.theme.WccMotion.ASSEMBLE_FROM_SCALE + (1f - com.example.wcc_companion_app.ui.theme.WccMotion.ASSEMBLE_FROM_SCALE) * ip
+                            scaleX = sc
+                            scaleY = sc
+                            translationY = (1f - ip) * com.example.wcc_companion_app.ui.theme.WccMotion.ASSEMBLE_FROM_DY.dp.toPx()
                             rotationZ = when {
                                 isWarnIcon -> warnShake.value * 0.6f
-                                isCoachFocus -> coachRot
+                                isCoachFocus -> coachTilt.value
                                 else -> 0f
                             }
                             clip = false
+                            // CA-58: fade each part on its own. As one picture (any alpha below 1) Android cut it
+                            // to this 160 dp layer, so the focused glow (178 dp) was square until the snap landed.
+                            compositingStrategy = CompositingStrategy.ModulateAlpha
                         }
-                        .clickable(
-                            enabled = depth == NavDepth.CATEGORY,
-                            indication = null,
-                            interactionSource = remember { MutableInteractionSource() }
-                        ) {
-                            bumpIdle()
-                            val focused = focusedCategoryIndex.value
-                            if (index == focused) {
-                                // Always rumble on dead open-tap (re-fireable).
-                                // Banner/red is debounced so rapid re-taps don't spam UI.
-                                WccHaptics.warn(haptic, context)
-                                warnIconIndex = index
-                                val now = System.currentTimeMillis()
-                                if (now - lastNavWarnAtMs >= NAV_WARN_DEBOUNCE_MS) {
-                                    lastNavWarnAtMs = now
-                                    warnBannerVisible = true
+                        .semantics {
+                            onClick(label = category.title) {
+                                if (depth == NavDepth.CATEGORY) onCategoryDiscTap(index)
+                                true
+                            }
+                        }
+                        // Tap, hold or swipe (DR-01 v2, built 1-1 from the approved prototype). A tap acts
+                        // on release (scroll to / dead-open warn). A still finger runs the 3-2-1 counter.
+                        // At 3 s, if there is a favourite to change to, a second counter fills BACKWARDS
+                        // for 1.5 s in its colour and then switches; letting go or moving after 3 s opens
+                        // the switcher instead (lift, then choose). Moving past touch slop before 3 s is a
+                        // rail swipe, left unconsumed for the root drag detector; a hold let go early
+                        // does nothing — notably not the "don't tap" warning the old clickable fired.
+                        .pointerInput(depth, index, moduleKnob, currentModule) {
+                            if (depth != NavDepth.CATEGORY) return@pointerInput
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                val slop = viewConfiguration.touchSlop
+                                val tapTimeoutMs = viewConfiguration.longPressTimeoutMillis
+                                // 0 first counter · 1 favourite counter · 2 switcher opened · 3 switched
+                                var phase = 0
+                                val holdJob = moduleKnob?.let { knob ->
+                                    scope.launch {
+                                        delay(HOLD_RING_DELAY_MS)
+                                        bumpIdle()
+                                        holdProgress.snapTo(1f - HOLD_RING_DELAY_MS.toFloat() / HOLD_TO_TRIGGER_MS)
+                                        holdIndex = index
+                                        var shown = holdSecondsLeft(holdProgress.value)
+                                        holdProgress.animateTo(
+                                            targetValue = 0f,
+                                            animationSpec = tween(
+                                                durationMillis = (HOLD_TO_TRIGGER_MS - HOLD_RING_DELAY_MS).toInt(),
+                                                easing = LinearEasing
+                                            )
+                                        ) {
+                                            val sec = holdSecondsLeft(value)
+                                            if (sec != shown) {
+                                                shown = sec
+                                                WccSounds.play(currentModule, WccSounds.Kind.HOLD)
+                                                WccHaptics.select(haptic, context)
+                                            }
+                                        }
+                                        val fav = knob.fastTarget
+                                        if (fav == null) {
+                                            // nothing to change to: straight to the switcher
+                                            phase = 2
+                                            holdIndex = -1
+                                            holdProgress.snapTo(1f)
+                                            knob.open("hold")
+                                            return@launch
+                                        }
+                                        phase = 1
+                                        holdFavourite = fav
+                                        WccSounds.play(fav, WccSounds.Kind.HOLD)
+                                        WccHaptics.select(haptic, context)
+                                        fastProgress.snapTo(0f)
+                                        var shownFast = ModuleSwitchRules.fastDigit(0f)
+                                        fastProgress.animateTo(
+                                            targetValue = 1f,
+                                            animationSpec = tween(durationMillis = KnobSpec.FAST_HOLD_MS, easing = LinearEasing)
+                                        ) {
+                                            knob.setPreview(fav, value)        // the background fades toward it
+                                            val dgt = ModuleSwitchRules.fastDigit(value)
+                                            if (dgt != shownFast) {
+                                                shownFast = dgt
+                                                WccSounds.play(fav, WccSounds.Kind.HOLD)
+                                                WccHaptics.select(haptic, context)
+                                            }
+                                        }
+                                        phase = 3
+                                        holdIndex = -1
+                                        holdFavourite = null
+                                        holdProgress.snapTo(1f)
+                                        fastProgress.snapTo(0f)
+                                        knob.requestFastSwitch()
+                                    }
                                 }
-                            } else {
-                                WccHaptics.select(haptic, context)
-                                scope.launch {
-                                    categoryScroll.animateTo(
-                                        targetValue = index * categorySpacing,
-                                        animationSpec = snapSpec,
-                                    )
-                                    savedCategoryScroll.floatValue = index * categorySpacing
+                                var wasTap = false
+                                try {
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                        if (phase >= 1) {
+                                            change.consume()   // past 3 s the rail stays still
+                                            val moved = (change.position - down.position).getDistance() > slop * 1.5f
+                                            if (phase == 1 && (!change.pressed || moved)) {
+                                                // let go / moved during the favourite counter: choose in the switcher
+                                                holdJob?.cancel()
+                                                phase = 2
+                                                moduleKnob?.clearPreview()
+                                                holdIndex = -1
+                                                holdFavourite = null
+                                                scope.launch { holdProgress.snapTo(1f); fastProgress.snapTo(0f) }
+                                                moduleKnob?.open("hold")
+                                            }
+                                            if (!change.pressed) break
+                                            continue
+                                        }
+                                        if (!change.pressed) {
+                                            wasTap = change.uptimeMillis - down.uptimeMillis < tapTimeoutMs
+                                            break
+                                        }
+                                        if ((change.position - down.position).getDistance() > slop) break
+                                    }
+                                } finally {
+                                    if (phase == 0 || phase == 1) {
+                                        holdJob?.cancel()
+                                        if (phase == 1) moduleKnob?.clearPreview()
+                                        if (holdIndex == index) holdIndex = -1
+                                        holdFavourite = null
+                                        scope.launch { holdProgress.snapTo(1f); fastProgress.snapTo(0f) }
+                                    }
                                 }
+                                if (wasTap) onCategoryDiscTap(index)
                             }
                         },
                     contentAlignment = Alignment.TopCenter
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         // Fixed slot = max disc; disc grows by size inside → no top crop.
+                        val isHeld = holdIndex == index
+                        val fav = if (isHeld) holdFavourite else null
+                        val ringColor = fav?.accent(isDark) ?: primaryColor
                         Box(
-                            modifier = Modifier.size(CAT_DISC_SLOT.dp),
+                            modifier = Modifier
+                                .size(CAT_DISC_SLOT.dp)
+                                .graphicsLayer {
+                                    val b = breatheScale()
+                                    scaleX = b
+                                    scaleY = b
+                                }
+                                // CA-28: the disc is DRAWN at its animated diameter, centred in the fixed
+                                // slot - the same circle .clip/.background/.border drew on a box of that
+                                // size, but without re-measuring anything while it grows and shrinks.
+                                // CA-27 "Glass edge" disc: a soft accent glow from the centre, a translucent
+                                // fill and a ring that strengthens with focus (a soft shadow in light mode).
+                                .drawBehind {
+                                    val f = railFocus(index)
+                                    val r = discDiameterDp().dp.toPx() / 2f
+                                    val bw = (if (isWarnIcon) 3f else 1f + f).dp.toPx()
+                                    val stroke = when {
+                                        isHeld -> ringColor
+                                        isWarnIcon -> WccError
+                                        else -> primaryColor.copy(alpha = 0.16f + (0.64f * f))
+                                    }
+                                    if (isWarnIcon) {
+                                        drawCircle(bgColor, r)
+                                    } else if (isDark) {
+                                        if (f > 0.01f) drawCircle(
+                                            androidx.compose.ui.graphics.Brush.radialGradient(
+                                                listOf(primaryColor.copy(alpha = 0.28f * f), Color.Transparent),
+                                                center = center, radius = r * 1.38f
+                                            ), r * 1.38f
+                                        )
+                                        drawCircle(
+                                            androidx.compose.ui.graphics.Brush.radialGradient(
+                                                listOf(primaryColor.copy(alpha = 0.20f * f + 0.03f), primaryColor.copy(alpha = 0.035f)),
+                                                center = androidx.compose.ui.geometry.Offset(center.x, center.y - r * 0.24f), radius = r * 1.05f
+                                            ), r
+                                        )
+                                    } else {
+                                        drawCircle(
+                                            androidx.compose.ui.graphics.Brush.radialGradient(
+                                                listOf(Color(0xFF0F172A).copy(alpha = 0.05f + 0.08f * f), Color.Transparent),
+                                                center = androidx.compose.ui.geometry.Offset(center.x, center.y + (4f + 8f * f).dp.toPx()), radius = r * 1.3f
+                                            ), r * 1.3f, androidx.compose.ui.geometry.Offset(center.x, center.y + (4f + 8f * f).dp.toPx())
+                                        )
+                                        drawCircle(Color.White.copy(alpha = 0.5f + 0.2f * f), r)
+                                        if (f > 0.01f) drawCircle(
+                                            androidx.compose.ui.graphics.Brush.radialGradient(
+                                                listOf(primaryColor.copy(alpha = 0.10f * f), Color.Transparent),
+                                                center = androidx.compose.ui.geometry.Offset(center.x, center.y - r * 0.24f), radius = r
+                                            ), r
+                                        )
+                                    }
+                                    drawCircle(stroke, r - bw / 2f, style = Stroke(bw))
+                                },
                             contentAlignment = Alignment.Center
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(discSizeDp)
-                                    .clip(CircleShape)
-                                    .background(bgColor)
-                                    .border(BorderStroke(borderWidth, borderColor), CircleShape),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    category.icon,
-                                    contentDescription = category.title,
-                                    modifier = Modifier.size(iconSize),
-                                    tint = iconTint
+                                if (isHeld) {
+                                    // the rail is still during a hold: reading the focus here costs nothing
+                                    val iconSizeNow = 32f + 10f * railFocus(index)
+                                    val digit by remember(fav) {
+                                        derivedStateOf {
+                                            if (fav != null) ModuleSwitchRules.fastDigit(fastProgress.value)
+                                            else "${holdSecondsLeft(holdProgress.value)}"
+                                        }
+                                    }
+                                    Text(
+                                        text = digit,
+                                        fontSize = (iconSizeNow * (if (fav != null) 0.62f else 0.8f)).sp,
+                                        fontWeight = FontWeight.Black,
+                                        color = ringColor
+                                    )
+                                } else {
+                                    // fixed 42 dp box, scaled to 32 + 10 f dp in the layer; the tint's
+                                    // alpha 0.5 + 0.5 f applied per draw (ModulateAlpha), as the tint did
+                                    Icon(
+                                        category.icon,
+                                        contentDescription = category.title,
+                                        modifier = Modifier
+                                            .size(42.dp)
+                                            .graphicsLayer {
+                                                val f = railFocus(index)
+                                                val s = (32f + 10f * f) / 42f
+                                                scaleX = s
+                                                scaleY = s
+                                                alpha = if (isWarnIcon) 1f else 0.5f + (0.5f * f)
+                                                compositingStrategy = CompositingStrategy.ModulateAlpha
+                                            },
+                                        tint = if (isWarnIcon) WccError else primaryColor
+                                    )
+                                }
+                            if (isHeld) {
+                                val ringSize = discDiameterDp().dp + 16.dp
+                                HoldCountdownRing(
+                                    progress = { if (fav != null) fastProgress.value else holdProgress.value },
+                                    color = ringColor,
+                                    size = ringSize,
+                                    stroke = 4.dp,
+                                    showDigit = false,
+                                    reverse = fav != null,
+                                    modifier = Modifier.requiredSize(ringSize)
                                 )
                             }
                         }
 
-                        if (focusRatio > 0.01f) {
-                            Text(
+                        val favNow = if (holdIndex == index) holdFavourite else null
+                        if (favNow != null) {
+                            // "Changing to favourite / Production / Let go to choose another module"
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                // wider than the icon's 160 dp slot: one line each, centred on the icon
+                                modifier = Modifier.padding(top = 12.dp).wrapContentWidth(unbounded = true)
+                            ) {
+                                Text(com.example.wcc_companion_app.ui.modules.ModuleText.s(com.example.wcc_companion_app.R.string.mod_fav_changing), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(
+                                    favNow.localTitle,
+                                    // the rail is still during the favourite counter: read in composition
+                                    fontSize = (16f * railScale(index)).sp,
+                                    fontWeight = FontWeight.Black,
+                                    color = favNow.accent(isDark)
+                                )
+                                Text(
+                                    com.example.wcc_companion_app.ui.modules.ModuleText.s(com.example.wcc_companion_app.R.string.mod_fav_let_go),
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(top = 10.dp)
+                                )
+                            }
+                        } else if (showTitle) {
+                            // Title grows with focus (titleMedium ~16sp x scale). CA-28: laid out once at
+                            // the full 16 x 1.5 = 24 sp and scaled from its top centre in the layer, so a
+                            // swipe no longer re-lays-out the text with a new font size every frame.
+                            val titleMaxSp = 16f * CAT_SCALE_MAX
+                            val railType = com.example.wcc_companion_app.ui.theme.LocalWccType.current.railTitle
+                            // CA-17: a title never breaks inside a word (it split the joined Arabic letters of
+                            // "التذاكر"): words wrap onto two lines, a single word stays on one, and either
+                            // way the size steps down until it fits the slot. Measured once, scaled in the layer.
+                            val titleLines = if (category.title.trim().contains(' ')) 2 else 1
+                            androidx.compose.foundation.text.BasicText(
                                 text = category.title,
-                                fontSize = titleSp,
-                                fontWeight = FontWeight.Black,
-                                lineHeight = (titleSp.value * 1.15f).sp,
+                                style = railType.copy(
+                                    fontSize = titleMaxSp.sp,
+                                    lineHeight = 1.15.em,
+                                    textAlign = TextAlign.Center,
+                                    color = if (isWarnIcon) WccError else MaterialTheme.colorScheme.onSurface,
+                                ),
+                                maxLines = titleLines,
+                                softWrap = titleLines > 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(
+                                    minFontSize = 14.sp, maxFontSize = titleMaxSp.sp, stepSize = 1.sp
+                                ),
                                 modifier = Modifier
                                     .padding(top = 16.dp)
-                                    .graphicsLayer { this.alpha = focusRatio },
-                                color = if (isWarnIcon) WccError else MaterialTheme.colorScheme.onSurface,
-                                maxLines = 2,
-                                textAlign = TextAlign.Center
+                                    .graphicsLayer {
+                                        val s = railScale(index) / CAT_SCALE_MAX
+                                        scaleX = s
+                                        scaleY = s
+                                        transformOrigin = TransformOrigin(0.5f, 0f)
+                                        this.alpha = railFocus(index)
+                                    },
                             )
+                            // CA-27 "Title + live line": what is waiting in this category, from the rails' data
+                            category.live?.takeIf { it.isNotBlank() }?.let { live ->
+                                val glass = com.example.wcc_companion_app.ui.theme.LocalWccGlass.current
+                                Text(
+                                    text = live,
+                                    style = com.example.wcc_companion_app.ui.theme.LocalWccType.current.small,
+                                    color = glass.text2,
+                                    maxLines = 1,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier
+                                        .wrapContentWidth(unbounded = true)
+                                        .padding(top = 6.dp)
+                                        .graphicsLayer {
+                                            val f = railFocus(index)
+                                            this.alpha = f
+                                            translationY = (1f - f) * 6.dp.toPx()
+                                        }
+                                )
+                            }
                         }
                     }
                 }
+              }
             }
 
             // Coach arrows on the full-size rail layer — well clear of max disc radius (~65dp).
+            // CA-28: shown/hidden when the fade crosses 0.02 (not re-composed every frame of it).
+            val coachArrowShown by remember { derivedStateOf { coachArrowAlpha.value > 0.02f } }
             if (coachActive &&
                 depth == NavDepth.CATEGORY &&
                 warnIconIndex < 0 &&
-                coachArrowAlpha.value > 0.02f
+                coachArrowShown
             ) {
                 val arrowIcon = when (coachDir) {
-                    IdleCoachDir.LEFT -> Icons.Default.KeyboardArrowLeft
-                    IdleCoachDir.RIGHT -> Icons.Default.KeyboardArrowRight
-                    IdleCoachDir.UP -> Icons.Default.KeyboardArrowUp
-                    IdleCoachDir.DOWN -> Icons.Default.KeyboardArrowDown
+                    IdleCoachDir.LEFT -> Icons.Rounded.KeyboardArrowLeft
+                    IdleCoachDir.RIGHT -> Icons.Rounded.KeyboardArrowRight
+                    IdleCoachDir.UP -> Icons.Rounded.KeyboardArrowUp
+                    IdleCoachDir.DOWN -> Icons.Rounded.KeyboardArrowDown
                 }
                 // Gap from disc center to arrow center (dp). Max disc radius ≈ 65dp.
                 val gapDp = 96f
@@ -1228,10 +1703,13 @@ fun <T> MmmLayout(
                 Icon(
                     imageVector = arrowIcon,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary.copy(alpha = coachArrowAlpha.value),
+                    tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier
                         .offset {
                             with(density) {
+                                val focusScrollOff = railOffsetDp(focusedCatIdx)
+                                val focusItemXDp = if (isLandscape) 80f else focusScrollOff
+                                val focusItemYDp = if (isLandscape) focusScrollOff else (screenHeight.value / 2f - 60f)
                                 val cx = focusItemXDp.dp.roundToPx() +
                                     (categorySpacing / 2f).dp.roundToPx() +
                                     coachNudgeX.value.roundToInt()
@@ -1245,6 +1723,11 @@ fun <T> MmmLayout(
                             }
                         }
                         .size(44.dp)
+                        // the tint's alpha, applied per draw like the tint did
+                        .graphicsLayer {
+                            alpha = coachArrowAlpha.value
+                            compositingStrategy = CompositingStrategy.ModulateAlpha
+                        }
                         .zIndex(5f)
                 )
             }
@@ -1274,7 +1757,7 @@ fun <T> MmmLayout(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Warning,
+                        imageVector = Icons.Rounded.Warning,
                         contentDescription = null,
                         tint = WccError,
                         modifier = Modifier.size(36.dp)
@@ -1291,14 +1774,14 @@ fun <T> MmmLayout(
                     Spacer(Modifier.height(8.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
-                            imageVector = Icons.Default.Swipe,
+                            imageVector = Icons.Rounded.Swipe,
                             contentDescription = null,
                             tint = WccError.copy(alpha = 0.9f),
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            text = "Swipe · don’t tap",
+                            text = com.example.wcc_companion_app.ui.modules.ModuleText.s(com.example.wcc_companion_app.R.string.ui_nav_swipe_dont_tap),
                             color = WccError,
                             fontWeight = FontWeight.Bold,
                             fontSize = 13.sp

@@ -18,7 +18,13 @@ data class LocalEquipmentEntity(
     val plantName: String?,
     val lineName: String?,
     val stationName: String?,
-    val cachedAt: Long = System.currentTimeMillis()
+    val cachedAt: Long = System.currentTimeMillis(),
+    // CA-30 (v6): the start limit in force and the latest close, so the phone checks a backfill offline too
+    val startLimitEffective: String? = null,
+    val lastCloseTicket: String? = null,
+    val lastCloseAt: String? = null,
+    // CA-39 (v8): a placeholder holding a line slot until the real machine arrives
+    val isPlaceholder: Boolean = false,
 ) {
     fun toDto(): EquipmentDto = EquipmentDto(
         equip_id = equipId,
@@ -32,7 +38,11 @@ data class LocalEquipmentEntity(
         oem_serial = oemSerial,
         plant_name = plantName,
         line_name = lineName,
-        station_name = stationName
+        station_name = stationName,
+        start_limit_effective = startLimitEffective,
+        last_close = if (lastCloseTicket != null || lastCloseAt != null)
+            com.example.wcc_companion_app.data.remote.models.EquipmentLastCloseDto(lastCloseTicket, lastCloseAt) else null,
+        is_placeholder = if (isPlaceholder) 1 else 0,
     )
 
     companion object {
@@ -48,7 +58,11 @@ data class LocalEquipmentEntity(
             oemSerial = dto.oem_serial,
             plantName = dto.plant_name,
             lineName = dto.line_name,
-            stationName = dto.station_name
+            stationName = dto.station_name,
+            startLimitEffective = dto.start_limit_effective,
+            lastCloseTicket = dto.last_close?.ticket_id,
+            lastCloseAt = dto.last_close?.closed_at,
+            isPlaceholder = dto.isPlaceholder,
         )
     }
 }

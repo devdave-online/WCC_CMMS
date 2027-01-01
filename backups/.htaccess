@@ -1,0 +1,15 @@
+# Full database dumps, including every password hash. Never served over HTTP.
+#
+# The root .htaccess already denies *.sql by extension (line 43), which is what made
+# this directory 403 - but an extension denylist is the mechanism that has failed twice
+# in this tree (test_ vs test2.php, then ppr-exports/backups/*.json, which no extension
+# rule covered). A directory deny does not care what the backup is named or what format
+# a future version writes. Same pattern as inc/, migrations/, _audit/ and
+# ppr-exports/backups/. Added 2026-09-10.
+<IfModule mod_authz_core.c>
+    Require all denied
+</IfModule>
+<IfModule !mod_authz_core.c>
+    Order allow,deny
+    Deny from all
+</IfModule>

@@ -8,7 +8,6 @@ Keys: 747 — use with en.json + glossary.json for agent translation/review.
 | `about.btn.admin_panel` | Admin Panel | label | about |
 | `about.btn.browse_assets` | Browse Assets | label | about |
 | `about.btn.diagnostics` | System Diagnostics | label | about |
-| `about.btn.log_intervention` | Log Intervention | label | about |
 | `about.btn.manage_lines` | Manage Prod. Lines | label | about |
 | `about.btn.pm_calendar` | PM Calendar | label | about |
 | `about.btn.search_parts` | Search Parts | label | about |
@@ -27,7 +26,7 @@ Keys: 747 — use with en.json + glossary.json for agent translation/review.
 | `about.changelog.rbac` | Granular RBAC: 22 permissions across 6 editable roles, enforced server-side on every page and API endpoint — including a Storekeeper who can fulfil orders but never approve their cost. | label | about |
 | `about.changelog.reorder` | Event-Driven Auto-Reorder: Consumption that drops a part to its minimum raises a requisition automatically, through the same approval rules as a manual one. | label | about |
 | `about.changelog.security` | Hardened by Default: CSRF on state changes, prepared statements throughout, session-fixation and brute-force defences, and Evil Maid locks binding takeover and closeout to the authenticated user. | label | about |
-| `about.changelog.tickets` | Complete Ticket Lifecycle: Register → takeover → logged actions → closeout → searchable history, with time captured at every step so MTTA and MTTR are measured, not estimated. | label | about |
+| `about.changelog.tickets` | Complete Ticket Lifecycle: New ticket → takeover → logged actions → closeout → searchable history, with time captured at every step so MTTA and MTTR are measured, not estimated. | label | about |
 | `about.changelog.ux` | Device-Aware UX: Handheld mode activates automatically — tables collapse into cards, the calendar becomes an agenda, and touch targets grow to shop-glove size. | label | about |
 | `about.changelog.wo` | Work Orders & Preventive Maintenance: Recurring schedules, reusable checklists, a calendar view, and overdue detection that surfaces what slipped. | label | about |
 | `about.constructed_via` | Constructed via | label | about |
@@ -53,7 +52,7 @@ Keys: 747 — use with en.json + glossary.json for agent translation/review.
 | `about.feat.rbac` | Role-Based Access Control (RBAC) | label | about |
 | `about.feat.rbac_body` | Enterprise-grade permission system driving absolute security. From granular module access to Evil Maid Protection preventing unauthorized session hijacking during ticket takeovers and closeouts. | label | about |
 | `about.feat.tickets` | Full Ticket Lifecycle (Open to Closeout) | label | about |
-| `about.feat.tickets_body` | Manages industrial faults from initial registry to technician assignment and final resolution. Supports direct entry for fast-tracked repairs. | label | about |
+| `about.feat.tickets_body` | Manages industrial faults from the new ticket through technician assignment to final resolution. Quick Resolve logs small fixes that are already done. | label | about |
 | `about.genesis` | The WCC Genesis Protocol | label | about |
 | `about.hosted_by` | Hosted & Championed by the | label | about |
 | `about.indykb_blurb` | Forged for the technicians sharing knowledge within our ranks, and freely available to anyone worldwide who needs to keep their production lines moving. | label | about |
@@ -380,19 +379,14 @@ Keys: 747 — use with en.json + glossary.json for agent translation/review.
 | `profile.change_password` | Change Password | label | profile |
 | `profile.confirm_change_pw` | Are you sure you want to change your password? | label | profile |
 | `profile.confirm_password` | Confirm New Password | label | profile |
-| `profile.could_not_add_skill` | Could not add skill. | label | profile |
-| `profile.could_not_remove_skill` | Could not remove skill. | label | profile |
 | `profile.current_password` | Current Password | label | profile |
 | `profile.department` | Department | label | profile |
 | `profile.details_updated` | Profile details updated. | label | profile |
 | `profile.drag_timeout` | Drag to set your personal timeout | label | profile |
 | `profile.edit` | Edit Profile | label | profile |
 | `profile.email` | Email | label | profile |
-| `profile.expires` | Expires | label | profile |
 | `profile.full_name` | Full Name | label | profile |
-| `profile.gamified` | Gamified Proficiencies | label | profile |
 | `profile.global_display` | Global (:mins min) | label | profile |
-| `profile.h_to_next` | :h to :tier | label | profile |
 | `profile.how_earned` | How are these earned? | label | profile |
 | `profile.interventions` | Interventions | label | profile |
 | `profile.invalid_email` | Invalid email address. | error | profile |
@@ -402,13 +396,9 @@ Keys: 747 — use with en.json + glossary.json for agent translation/review.
 | `profile.min_n` | :n min | label | profile |
 | `profile.min_personal` | :mins min (personal) | label | profile |
 | `profile.new_password` | New Password | label | profile |
-| `profile.new_skill` | New skill name | label | profile |
 | `profile.no_active_wos` | No active work orders assigned to you! | label | profile |
-| `profile.no_mapped_prof` | Your logged hours are on equipment categories that are not mapped to a proficiency yet. An administrator can map them in Users → Skill Configurator. | label | profile |
 | `profile.no_override` | No personal override set | label | profile |
-| `profile.no_prof` | No machine proficiencies logged yet. Wrench time unlocks automatic badges! | label | profile |
 | `profile.no_recent` | No recent activity found. | label | profile |
-| `profile.no_skills` | No skills added yet. | label | profile |
 | `profile.password_incorrect` | Current password is incorrect. | label | profile |
 | `profile.password_mismatch` | New passwords do not match. | label | profile |
 | `profile.password_short` | New password must be at least 6 characters. | label | profile |
@@ -423,9 +413,6 @@ Keys: 747 — use with en.json + glossary.json for agent translation/review.
 | `profile.preset_4h` | 4 hours | label | profile |
 | `profile.preset_8h` | 8 hours | label | profile |
 | `profile.recent_activity` | Recent Activity Log | label | profile |
-| `profile.remove_skill` | Remove skill | label | profile |
-| `profile.remove_skill_btn` | Remove Skill | label | profile |
-| `profile.remove_skill_confirm` | Remove this skill? | label | profile |
 | `profile.ribbon_off` | Ribbon background off. | label | profile |
 | `profile.ribbon_on` | Ribbon background on. | label | profile |
 | `profile.save` | Save Profile | label | profile |
@@ -433,13 +420,6 @@ Keys: 747 — use with en.json + glossary.json for agent translation/review.
 | `profile.session_timeout` | Personal Session Timeout | label | profile |
 | `profile.session_timeout_row` | Session Timeout | label | profile |
 | `profile.silk_ribbon` | Silk ribbon background | label | profile |
-| `profile.skill_add_error` | Error adding skill. | error | profile |
-| `profile.skill_added` | Skill added. | success | profile |
-| `profile.skill_expiry` | Certification expiry date (optional) | label | profile |
-| `profile.skill_expiry_help` | Leave the date blank if the certification does not expire. Expiring within :days days is flagged amber; past the date is flagged red. | label | profile |
-| `profile.skill_remove_error` | Error removing skill. | error | profile |
-| `profile.skill_removed` | Skill removed. | label | profile |
-| `profile.skills` | Skills & Certifications | label | profile |
 | `profile.tickets_closed` | Tickets Closed Out | label | profile |
 | `profile.tickets_reported` | Tickets Reported | label | profile |
 | `profile.timeout_global` | Using global default session timeout. | label | profile |
@@ -447,7 +427,6 @@ Keys: 747 — use with en.json + glossary.json for agent translation/review.
 | `profile.timeout_label` | Personal session timeout in minutes | label | profile |
 | `profile.timeout_set` | Session timeout set to :mins minutes. | label | profile |
 | `profile.title` | My Profile & Preferences | title | profile |
-| `profile.top_tier` | Top tier reached | label | profile |
 | `profile.update_password` | Update Password | label | profile |
 | `profile.use_global` | Use Global Default | label | profile |
 | `profile.user_id` | User ID | label | profile |
@@ -567,7 +546,7 @@ Keys: 747 — use with en.json + glossary.json for agent translation/review.
 | `ticket.confirm_archive` | Confirm & Archive Ticket | label | ticket |
 | `ticket.could_not_close` | Could not close out the ticket. | label | ticket |
 | `ticket.could_not_create` | Could not create ticket. Please try again. | label | ticket |
-| `ticket.could_not_resolve` | Could not record the quick resolution. | label | ticket |
+| `ticket.could_not_resolve` | Could not save the fix. Please try again. | label | ticket |
 | `ticket.could_not_takeover` | Could not take over the ticket. Please try again. | label | ticket |
 | `ticket.end_time` | End Time: | label | ticket |
 | `ticket.equip_name_label` | Equipment Name: | label | ticket |
@@ -618,17 +597,15 @@ Keys: 747 — use with en.json + glossary.json for agent translation/review.
 | `ticket.hub_active_desc` | View and manage OPEN and PENDING tasks | title | ticket |
 | `ticket.hub_history_desc` | Browse the archive of CLOSED interventions | title | ticket |
 | `ticket.hub_instant_desc` | Fast-track and close minor fixes immediately without a formal ticket | title | ticket |
-| `ticket.hub_instant_title` | Instant Resolve | title | ticket |
 | `ticket.hub_overdue_many` | :count work orders past due and not yet started. | title | ticket |
 | `ticket.hub_overdue_one` | :count work order past due and not yet started. | title | ticket |
 | `ticket.hub_overdue_title` | Overdue Work Alert | title | ticket |
-| `ticket.hub_register_desc` | Log a new machine breakdown or intervention | title | ticket |
-| `ticket.hub_register_title` | Register New Event | title | ticket |
+| `ticket.hub_register_desc` | Report a machine breakdown or other event | title | ticket |
 | `ticket.hub_subtitle` | Select an Action | title | ticket |
 | `ticket.hub_title` | Tickets Hub | title | ticket |
 | `ticket.id_label` | Ticket ID: | label | ticket |
 | `ticket.idle_badge` | IDLE > 45m | label | ticket |
-| `ticket.instant_logged` | Instant Fix logged successfully! | label | ticket |
+| `ticket.instant_logged` | Quick Resolve logged successfully! | label | ticket |
 | `ticket.intervention_timeline` | Intervention Timeline: | label | ticket |
 | `ticket.invalid_data` | Invalid data | error | ticket |
 | `ticket.invalid_or_missing_id` | Invalid data or missing ticket ID | error | ticket |
@@ -636,7 +613,7 @@ Keys: 747 — use with en.json + glossary.json for agent translation/review.
 | `ticket.live_comments` | Live Comments Feed: | label | ticket |
 | `ticket.log_close_instantly` | Log & Close Instantly | label | ticket |
 | `ticket.missing_fields` | Missing required fields. | label | ticket |
-| `ticket.new_ticket` | New Ticket | button | active_tickets.php |
+| `ticket.new_ticket` | New Ticket | tile, title, button | hub.php, register.php, register_s1.php, active_tickets.php |
 | `ticket.no_active` | No active tickets right now! | label | ticket |
 | `ticket.no_comments` | No comments recorded. | label | ticket |
 | `ticket.no_comments_yet` | No comments yet. | label | ticket |
@@ -662,8 +639,7 @@ Keys: 747 — use with en.json + glossary.json for agent translation/review.
 | `ticket.put_on_hold` | Ticket put on hold. | label | ticket |
 | `ticket.put_on_hold_btn` | Put on Hold | label | ticket |
 | `ticket.quick_resolve_title` | Quick Resolve | title | ticket |
-| `ticket.register_title` | Log Intervention | title | ticket |
-| `ticket.registered` | Event Registered! Ticket ID: :id | label | ticket |
+| `ticket.registered` | New Ticket Created! Ticket ID: :id | label | ticket |
 | `ticket.repeat_offender` | Repeat Offender | label | ticket |
 | `ticket.repeat_warning` | WARNING: This machine has had :count faults in the last 48 hours. Look for a root cause! | label | ticket |
 | `ticket.report_date` | Report date | label | ticket |
@@ -676,8 +652,8 @@ Keys: 747 — use with en.json + glossary.json for agent translation/review.
 | `ticket.select_equipment` | Please search and select an Equipment! | label | ticket |
 | `ticket.sign_off` | Please sign off! | label | ticket |
 | `ticket.start_time` | Start Time: | label | ticket |
-| `ticket.submit` | Submit Ticket | button | ticket |
-| `ticket.submit_success` | Ticket Submitted Successfully! | success | ticket |
+| `ticket.submit` | Create New Ticket | button | ticket |
+| `ticket.submit_success` | New Ticket Created! | success | ticket |
 | `ticket.submitting` | Submitting… | button | ticket |
 | `ticket.supervisor` | Supervisor | label | ticket |
 | `ticket.takeover_btn` | Takeover | label | ticket |

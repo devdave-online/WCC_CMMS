@@ -1,42 +1,52 @@
 package com.example.wcc_companion_app.ui.tickets
 
 import android.content.res.Configuration
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Remove
-import androidx.compose.material.icons.filled.Schedule
-import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.PauseCircle
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.hilt.navigation.compose.hiltViewModel
+import com.example.wcc_companion_app.R
 import com.example.wcc_companion_app.data.remote.models.InventoryPartDto
 import com.example.wcc_companion_app.data.remote.models.PartConsumptionDto
 import com.example.wcc_companion_app.data.remote.models.TakeoverRequestDto
 import com.example.wcc_companion_app.data.remote.models.TicketDto
+import com.example.wcc_companion_app.data.repository.TicketHoldRules
+import com.example.wcc_companion_app.ui.components.WccDetailHeader
+import com.example.wcc_companion_app.ui.components.WccEyebrow
+import com.example.wcc_companion_app.ui.components.WccFormAction
+import com.example.wcc_companion_app.ui.components.WccFormChoice
+import com.example.wcc_companion_app.ui.components.WccFormDropdown
+import com.example.wcc_companion_app.ui.components.WccFormError
+import com.example.wcc_companion_app.ui.components.WccFormSection
+import com.example.wcc_companion_app.ui.components.WccFormSheet
+import com.example.wcc_companion_app.ui.components.WccPill
+import com.example.wcc_companion_app.ui.components.WccQtyStepper
+import com.example.wcc_companion_app.ui.components.pressScale
+import com.example.wcc_companion_app.ui.modules.ModuleText
+import com.example.wcc_companion_app.ui.modules.StatusWords
+import com.example.wcc_companion_app.ui.ppr.WbButtons
+import com.example.wcc_companion_app.ui.ppr.WbError
+import com.example.wcc_companion_app.ui.ppr.WbHint
+import com.example.wcc_companion_app.ui.ppr.WbSheet
+import com.example.wcc_companion_app.ui.ppr.wbFieldColors
 import com.example.wcc_companion_app.ui.theme.*
 import java.time.Duration
+import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
@@ -48,6 +58,17 @@ private val SQL_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd
 // demoted to a caption — a combined "dd MMM · HH:mm" clipped in the narrow field.
 private val TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
 private val DATE_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("dd MMM")
+
+/** The server's fault types (kept and sent in English, as the web's form) and the words shown for them. */
+private val FAULT_TYPES = listOf(
+    "Mechanical" to R.string.ui_tkt_fault_mechanical,
+    "Electrical" to R.string.ui_tkt_fault_electrical,
+    "Pneumatic/Hydraulic" to R.string.ui_tkt_fault_pneumatic,
+    "Software/Controls" to R.string.ui_tkt_fault_software,
+    "Tooling/Fixture" to R.string.ui_tkt_fault_tooling,
+    "Operator Error" to R.string.ui_tkt_fault_operator,
+    "Other" to R.string.ui_tkt_other,
+)
 
 /**
  * Log Intervention — the app's mirror of the web's `_maint/takeover.php`.
@@ -63,8 +84,10 @@ private val DATE_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("dd MMM")
  *
  * Escalation drives the action mode: pick nobody and you can only Finish; pick someone
  * and you can only Escalate.
+ *
+ * CA-49: the app's glass look, every text in en.json.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun TicketTakeoverScreen(
     ticket: TicketDto,
@@ -75,52 +98,97 @@ fun TicketTakeoverScreen(
     com.example.wcc_companion_app.ui.components.KeepScreenOn()
     val teamMembers by viewModel.teamMembers.collectAsState()
     val inventory by viewModel.inventory.collectAsState()
+    val glass = LocalWccGlass.current
+    val type = LocalWccType.current
+    val primary = MaterialTheme.colorScheme.primary
 
     val isLandscape =
         LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
 
     // ── TIMING (the previously missing data) ──
-    var startAt by remember { mutableStateOf(LocalDateTime.now().minusMinutes(30)) }
+    // The server rejects a start earlier than the ticket's report time (HTTP 422,
+    // OP-75). Default the start to the LATER of "report time" and "now − 30 min" so a
+    // freshly-reported ticket doesn't submit straight into a guaranteed rejection.
+    val reportedAt = remember(ticket) { TakeoverTiming.reportedAt(ticket.report_date, ticket.report_time) }
+    // CA-94 (X-15): what this person typed here before for this ticket - kept on the phone, never sent until finished
+    val draft = remember(ticket.ticket_id) { viewModel.takeoverDrafts.read(ticket.ticket_id) }
     var endAt by remember { mutableStateOf(LocalDateTime.now()) }
+    var startAt by remember {
+        mutableStateOf(
+            draft?.start?.let { runCatching { LocalDateTime.parse(it, SQL_FMT) }.getOrNull() }?.takeIf { !it.isAfter(endAt) }
+                ?: TakeoverTiming.defaultStart(LocalDateTime.now(), reportedAt, endAt)
+        )
+    }
     var picking by remember { mutableStateOf<String?>(null) } // "start" | "end" | null
+
+    // CA-30 / OP-71: a start before the report is a backfill - how and why; a start before the machine's
+    // previous close is refused where the machine has that limit (TakeoverTiming.check, cached machine)
+    val machine = com.example.wcc_companion_app.ui.components.LocalEquipmentLookup.current(ticket.equip_id)
+    var backfillMode by remember { mutableStateOf(TakeoverTiming.BackfillMode.entries.firstOrNull { it.wire == draft?.backfillMode }) }
+    var backfillReason by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(draft?.backfillReason.orEmpty()) }   // CA-89
+    val startCheck = remember(startAt, reportedAt, machine) {
+        TakeoverTiming.check(
+            startAt, reportedAt, machine?.start_limit_effective,
+            machine?.last_close?.ticket_id, TakeoverTiming.parseServerTime(machine?.last_close?.closed_at),
+        )
+    }
 
     val durationMinutes = remember(startAt, endAt) {
         Duration.between(startAt, endAt).toMinutes()
     }
 
     // ── CLASSIFICATION / DIAGNOSIS ──
-    val faultTypes = listOf(
-        "Mechanical", "Electrical", "Pneumatic/Hydraulic",
-        "Software/Controls", "Tooling/Fixture", "Operator Error", "Other"
-    )
-    var faultType by remember { mutableStateOf("") } // no default: force a deliberate choice
-    var faultTypeExpanded by remember { mutableStateOf(false) }
-    var rootCause by remember { mutableStateOf("") }
-    var actionTaken by remember { mutableStateOf("") }
+    // CA-89: what was typed is kept if Android kills the app while it is in the background
+    var faultType by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(draft?.faultType.orEmpty()) } // no default: force a deliberate choice
+    var rootCause by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(draft?.rootCause.orEmpty()) }
+    var actionTaken by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(draft?.actionTaken.orEmpty()) }
 
     // ── PARTS ──
     var partQuery by remember { mutableStateOf("") }
     var selectedParts by remember { mutableStateOf<List<SelectedPart>>(emptyList()) }
 
     // ── ESCALATION (drives which action is available) ──
-    val noEscalation = "-- No escalation --"
-    var escalatedTo by remember { mutableStateOf(noEscalation) }
-    var escalateExpanded by remember { mutableStateOf(false) }
-    val isEscalating = escalatedTo != noEscalation
+    var escalatedTo by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(draft?.escalatedTo) } // null: nobody
+    val isEscalating = escalatedTo != null
 
     var isSubmitting by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
+    // CA-94 (X-15, DR-10): no "Save and put on hold" here any more - a ticket is held from its own Hold button
     com.example.wcc_companion_app.ui.components.HapticOnError(errorText)
+
+    // CA-94: the parts of the draft come back once the parts list is here (by id; a part gone from the list is dropped)
+    var partsRestored by remember { mutableStateOf(draft?.parts.isNullOrEmpty()) }
+    LaunchedEffect(inventory) {
+        if (!partsRestored && inventory.isNotEmpty()) {
+            selectedParts = draft?.parts.orEmpty().mapNotNull { (id, q) -> inventory.firstOrNull { it.part_id == id }?.let { SelectedPart(it, q) } }
+            partsRestored = true
+        }
+    }
+    // CA-94: every change is kept at once (a paused job, the app closed, the phone restarted); finishing clears it
+    var finished by remember { mutableStateOf(false) }
+    LaunchedEffect(faultType, rootCause, actionTaken, startAt, escalatedTo, backfillMode, backfillReason, selectedParts, partsRestored) {
+        if (!finished) viewModel.takeoverDrafts.write(ticket.ticket_id, TakeoverDraft(
+            faultType = faultType, rootCause = rootCause, actionTaken = actionTaken, start = startAt.format(SQL_FMT),
+            escalatedTo = escalatedTo, backfillMode = backfillMode?.wire, backfillReason = backfillReason,
+            // parts not matched yet (no parts list offline): the draft's own stay
+            parts = if (partsRestored) selectedParts.associate { it.part.part_id to it.qty } else draft?.parts.orEmpty(),
+            savedAt = System.currentTimeMillis(),
+        ))
+    }
 
     LaunchedEffect(Unit) { viewModel.refreshReferenceData() }
 
     fun validate(): String? = when {
-        faultType.isBlank() -> "Select a fault type."
-        rootCause.isBlank() -> "Root cause is required."
-        actionTaken.isBlank() -> "Action taken is required."
-        durationMinutes < 0 -> "End time is before start time."
-        selectedParts.any { it.qty > it.part.stock_level } ->
-            "A part quantity exceeds available stock."
+        faultType.isBlank() -> ModuleText.s(R.string.ui_tkt_err_fault_type)
+        rootCause.isBlank() -> ModuleText.s(R.string.ui_tkt_err_root_cause)
+        actionTaken.isBlank() -> ModuleText.s(R.string.ui_tkt_err_action)
+        durationMinutes < 0 -> ModuleText.s(R.string.ui_tkt_err_end_before_start)
+        startCheck is TakeoverTiming.StartCheck.BeforePreviousClose -> TakeoverTiming.previousCloseMessage(startCheck)
+        startCheck == TakeoverTiming.StartCheck.NeedsBackfill && backfillMode == null ->
+            reportedAt?.let { ModuleText.s(R.string.ui_tkt_err_before_report_at, TakeoverTiming.label(it, LocalDate.now())) }
+                ?: ModuleText.s(R.string.ui_tkt_err_before_report)
+        startCheck == TakeoverTiming.StartCheck.NeedsBackfill && !TakeoverTiming.reasonValid(backfillReason) ->
+            ModuleText.s(R.string.ui_tkt_err_reason, TakeoverTiming.REASON_MAX)
         else -> null
     }
 
@@ -142,386 +210,309 @@ fun TicketTakeoverScreen(
                 parts_used = if (selectedParts.isEmpty()) "None" else selectedParts.joinToString("; ") {
                     "ID: ${it.part.part_id} | ${it.part.part_name} (${it.part.internal_code}) x${it.qty}"
                 },
-                escalated_to = if (isEscalating) escalatedTo else "None",
+                escalated_to = if (isEscalating) escalatedTo.orEmpty() else "None",
                 action_type = actionType,
                 // Actually consume stock — the backend decrements inventory_parts and
                 // writes inventory_ledger from this list.
                 parts_consumed_data = selectedParts.map {
                     PartConsumptionDto(part_id = it.part.part_id, qty = it.qty)
-                }
+                },
+                backfill_mode = if (startCheck == TakeoverTiming.StartCheck.NeedsBackfill) backfillMode?.wire else null,
+                backfill_reason = if (startCheck == TakeoverTiming.StartCheck.NeedsBackfill) backfillReason.trim() else null,
+                hold_reason = null,
+                hold_explanation = null,
             ),
-            onComplete = onComplete,
+            // CA-94: the entry is saved (sent, or queued) - the draft has done its job
+            onComplete = { finished = true; viewModel.takeoverDrafts.clear(ticket.ticket_id); onComplete() },
             onError = { msg -> isSubmitting = false; errorText = msg }
         )
     }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth(if (isLandscape) 0.95f else 0.94f)
-                .fillMaxHeight(0.95f)
-                .windowInsetsPadding(WindowInsets.systemBars)
-                .imePadding(),
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
-            tonalElevation = 8.dp
-        ) {
-            Column(modifier = Modifier.fillMaxSize()) {
+    WccFormSheet(onDismiss = onDismiss, wide = isLandscape) {
+        // ── HEADER (dismiss: Back / tap outside — no in-header X) ──
+        // In landscape it scrolls with the form: fixed, it left the form a thin band of the short screen.
+        val wasOnHold = ticket.status.equals("HOLD", ignoreCase = true)
+        val header = @Composable { pad: Modifier ->
+            Column(pad) {
+                WccDetailHeader(
+                    eyebrow = ticket.ticket_id,
+                    // Web labels HOLD reopen as "Resume Job" — same form, clearer intent.
+                    title = ModuleText.s(if (wasOnHold) R.string.ui_tkt_resume_job else R.string.ui_tkt_log_intervention),
+                    subtitle = if (wasOnHold) ModuleText.s(R.string.ui_tkt_was_on_hold) else null,
+                )
+            }
+        }
+        if (!isLandscape) header(Modifier.padding(start = 20.dp, end = 20.dp, top = 20.dp))
 
-                // ── HEADER (dismiss: Back / tap outside — no in-header X) ──
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 8.dp)
-                ) {
-                    Text(
-                        // Web labels HOLD reopen as "Resume Job" — same form, clearer intent.
-                        if (ticket.status.equals("HOLD", ignoreCase = true))
-                            "Resume Job"
-                        else
-                            "Log Intervention",
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Black,
-                        color = WccPrimary
-                    )
-                    Text(
-                        ticket.ticket_id + if (ticket.status.equals("HOLD", ignoreCase = true))
-                            "  ·  was on HOLD"
-                        else "",
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+        ) {
+            if (isLandscape) header(Modifier.padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 12.dp))
+            // CA-94: say so when the form opens with what was typed before
+            if (draft != null) Column(Modifier.padding(start = 4.dp, bottom = 8.dp)) { WbHint(ModuleText.s(R.string.ui_tkt_draft_restored)) }
+            // Landscape has width but very little height, so the form splits into two
+            // panes instead of becoming a scroll tunnel. Portrait stays one column.
+            AdaptiveTwoPane(isLandscape = isLandscape, left = {
+                // ── CONTEXT ──
+                ContextCard(ticket)
+
+                // ── TIMING ──
+                WccFormSection(ModuleText.s(R.string.ui_tkt_sec_timing), primary) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        TimeField(
+                            label = ModuleText.s(R.string.ui_tkt_start_time),
+                            value = startAt,
+                            modifier = Modifier.weight(1f),
+                            onClick = { picking = "start" }
+                        )
+                        TimeField(
+                            label = ModuleText.s(R.string.ui_tkt_end_time),
+                            value = endAt,
+                            modifier = Modifier.weight(1f),
+                            onClick = { picking = "end" }
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    // Glove-friendly backdating: far faster than a picker on the floor.
+                    WccEyebrow(ModuleText.s(R.string.ui_tkt_quick_set_start))
+                    Spacer(modifier = Modifier.height(8.dp))
+                    // Whole chips on as many lines as they need: a scrolling row cut the last one off at the edge.
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(15, 30, 60, 120).forEach { mins ->
+                            QuickChip(
+                                if (mins < 60) ModuleText.s(R.string.ui_tkt_minus_min, mins)
+                                else ModuleText.s(R.string.ui_tkt_minus_hour, mins / 60)
+                            ) {
+                                startAt = endAt.minusMinutes(mins.toLong())
+                            }
+                        }
+                        QuickChip(ModuleText.s(R.string.ui_tkt_end_now)) { endAt = LocalDateTime.now() }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    DurationBanner(durationMinutes)
+                    BackfillBlock(
+                        check = startCheck, reportedAt = reportedAt,
+                        mode = backfillMode, onMode = { backfillMode = it },
+                        reason = backfillReason,
+                        onReason = { if (it.length <= TakeoverTiming.REASON_MAX) backfillReason = it },
                     )
                 }
 
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 20.dp)
-                ) {
-                  // Landscape has width but very little height, so the form splits into two
-                  // panes instead of becoming a scroll tunnel. Portrait stays one column.
-                  AdaptiveTwoPane(isLandscape = isLandscape, left = {
-                    // ── CONTEXT ──
-                    ContextCard(ticket)
+                // ── CLASSIFICATION ──
+                WccFormSection(ModuleText.s(R.string.ui_tkt_sec_classification), WccStatus.Orange) {
+                    WccFormDropdown(
+                        label = ModuleText.s(R.string.ui_tkt_fault_type),
+                        value = FAULT_TYPES.firstOrNull { it.first == faultType }?.let { ModuleText.s(it.second) }
+                            ?: ModuleText.s(R.string.ui_tkt_select),
+                        options = FAULT_TYPES.map { (wire, label) -> wire to ModuleText.s(label) },
+                        onPick = { faultType = it },
+                        isError = faultType.isBlank() && errorText != null,
+                    )
+                }
 
-                    // ── TIMING ──
-                    SectionCard("TIMING", accent = WccPrimary) {
-                        FormRow(isLandscape) {
-                            TimeField(
-                                label = "Start time",
-                                value = startAt,
-                                modifier = Modifier.weight(1f),
-                                onClick = { picking = "start" }
-                            )
-                            TimeField(
-                                label = "End time",
-                                value = endAt,
-                                modifier = Modifier.weight(1f),
-                                onClick = { picking = "end" }
-                            )
-                        }
+            }, right = {
+                // ── DIAGNOSIS ──
+                WccFormSection(ModuleText.s(R.string.ui_tkt_sec_diagnosis), WccStatus.Green) {
+                    OutlinedTextField(
+                        value = rootCause,
+                        onValueChange = { rootCause = it },
+                        label = { Text(ModuleText.s(R.string.ui_tkt_root_cause)) },
+                        placeholder = { Text(ModuleText.s(R.string.ui_tkt_root_cause_hint)) },
+                        isError = rootCause.isBlank() && errorText != null,
+                        shape = RoundedCornerShape(16.dp),
+                        colors = wbFieldColors(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = actionTaken,
+                        onValueChange = { actionTaken = it },
+                        label = { Text(ModuleText.s(R.string.ui_tkt_action_taken)) },
+                        placeholder = { Text(ModuleText.s(R.string.ui_tkt_action_hint)) },
+                        isError = actionTaken.isBlank() && errorText != null,
+                        minLines = if (isLandscape) 2 else 3,
+                        shape = RoundedCornerShape(16.dp),
+                        colors = wbFieldColors(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
 
-                        Spacer(modifier = Modifier.height(10.dp))
+                // ── PARTS CONSUMED ──
+                WccFormSection(ModuleText.s(R.string.ui_tkt_sec_parts), WccStatus.Sky) {
+                    val matches = remember(partQuery, inventory, selectedParts) {
+                        if (partQuery.isBlank()) emptyList()
+                        else inventory.filter { p ->
+                            // CA-55 / web OP-101: every part but Obsolete; more than the stock shows warns below and is sent
+                            !p.isObsolete &&
+                                (p.part_name.contains(partQuery, true) ||
+                                    p.internal_code.contains(partQuery, true)) &&
+                                selectedParts.none { it.part.part_id == p.part_id }
+                        }.take(4)
+                    }
 
-                        // Glove-friendly backdating: far faster than a picker on the floor.
-                        Text(
-                            "Quick set start",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        // Scrollable so chips never wrap into unreadable stacked text.
+                    OutlinedTextField(
+                        value = partQuery,
+                        onValueChange = { partQuery = it },
+                        label = { Text(ModuleText.s(R.string.ui_tkt_search_parts)) },
+                        placeholder = { Text(ModuleText.s(R.string.ui_tkt_search_parts_hint)) },
+                        shape = RoundedCornerShape(16.dp),
+                        colors = wbFieldColors(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    matches.forEach { p ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            listOf(15, 30, 60, 120).forEach { mins ->
-                                QuickChip("-${if (mins < 60) "${mins}m" else "${mins / 60}h"}") {
-                                    startAt = endAt.minusMinutes(mins.toLong())
+                                .heightIn(min = 48.dp)
+                                .clickable(
+                                    indication = null,
+                                    interactionSource = remember { MutableInteractionSource() }
+                                ) {
+                                    selectedParts = selectedParts + SelectedPart(p, 1)
+                                    partQuery = ""
                                 }
-                            }
-                            QuickChip("End now") { endAt = LocalDateTime.now() }
-                        }
-
-                        Spacer(modifier = Modifier.height(12.dp))
-                        DurationBanner(durationMinutes)
-                    }
-
-                    // ── CLASSIFICATION ──
-                    SectionCard("CLASSIFICATION", accent = StatusCriticalityHigh) {
-                        ExposedDropdownMenuBox(
-                            expanded = faultTypeExpanded,
-                            onExpandedChange = { faultTypeExpanded = it }
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            OutlinedTextField(
-                                value = faultType.ifBlank { "-- Select --" },
-                                onValueChange = {},
-                                readOnly = true,
-                                isError = faultType.isBlank() && errorText != null,
-                                label = { Text("Fault type *") },
-                                trailingIcon = {
-                                    ExposedDropdownMenuDefaults.TrailingIcon(expanded = faultTypeExpanded)
-                                },
-                                colors = ExposedDropdownMenuDefaults.outlinedTextFieldColors(),
-                                modifier = Modifier.fillMaxWidth().menuAnchor()
+                            Icon(
+                                Icons.Rounded.Add,
+                                contentDescription = null,
+                                tint = toneText(primary, glass.isDark),
+                                modifier = Modifier.size(20.dp)
                             )
-                            ExposedDropdownMenu(
-                                expanded = faultTypeExpanded,
-                                onDismissRequest = { faultTypeExpanded = false }
-                            ) {
-                                faultTypes.forEach { option ->
-                                    DropdownMenuItem(
-                                        text = { Text(option) },
-                                        onClick = { faultType = option; faultTypeExpanded = false }
-                                    )
-                                }
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    p.part_name,
+                                    style = type.value,
+                                    color = glass.text,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    ModuleText.s(R.string.ui_tkt_in_stock, p.internal_code, p.stock_level),
+                                    style = type.small,
+                                    color = glass.text2
+                                )
                             }
                         }
                     }
 
-                  }, right = {
-                    // ── DIAGNOSIS ──
-                    SectionCard("DIAGNOSIS", accent = WccSuccess) {
-                        OutlinedTextField(
-                            value = rootCause,
-                            onValueChange = { rootCause = it },
-                            label = { Text("Root cause *") },
-                            placeholder = { Text("Why did it break?") },
-                            isError = rootCause.isBlank() && errorText != null,
-                            modifier = Modifier.fillMaxWidth()
+                    if (selectedParts.isEmpty()) {
+                        Text(
+                            ModuleText.s(R.string.ui_tkt_no_parts),
+                            style = type.small,
+                            color = glass.text3,
+                            modifier = Modifier.padding(top = 8.dp)
                         )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        OutlinedTextField(
-                            value = actionTaken,
-                            onValueChange = { actionTaken = it },
-                            label = { Text("Action taken *") },
-                            placeholder = { Text("What exactly did you do to fix it?") },
-                            isError = actionTaken.isBlank() && errorText != null,
-                            minLines = if (isLandscape) 2 else 3,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-
-                    // ── PARTS CONSUMED ──
-                    SectionCard("PARTS CONSUMED", accent = StatusCriticalityNormal) {
-                        val matches = remember(partQuery, inventory, selectedParts) {
-                            if (partQuery.isBlank()) emptyList()
-                            else inventory.filter { p ->
-                                (p.part_name.contains(partQuery, true) ||
-                                    p.internal_code.contains(partQuery, true)) &&
-                                    selectedParts.none { it.part.part_id == p.part_id }
-                            }.take(4)
-                        }
-
-                        OutlinedTextField(
-                            value = partQuery,
-                            onValueChange = { partQuery = it },
-                            label = { Text("Search parts to add") },
-                            placeholder = { Text("Name or code…") },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-
-                        matches.forEach { p ->
+                    } else {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        selectedParts.forEach { sel ->
+                            val over = sel.qty > sel.part.stock_level
                             Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable(
-                                        indication = null,
-                                        interactionSource = remember { MutableInteractionSource() }
-                                    ) {
-                                        selectedParts = selectedParts + SelectedPart(p, 1)
-                                        partQuery = ""
-                                    }
-                                    .padding(vertical = 10.dp),
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
-                                    Icons.Default.Add,
-                                    contentDescription = null,
-                                    tint = WccPrimary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        p.part_name,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.SemiBold,
+                                        sel.part.part_name,
+                                        style = type.value,
+                                        color = glass.text,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        "${p.internal_code} · ${p.stock_level} in stock",
-                                        fontSize = 11.sp,
-                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
+                                        if (over) ModuleText.s(R.string.ui_tkt_only_in_stock, sel.part.stock_level)
+                                        else ModuleText.s(R.string.ui_tkt_in_stock, sel.part.internal_code, sel.part.stock_level),
+                                        style = type.small,
+                                        color = if (over) toneText(WccStatus.Red, glass.isDark) else glass.text2
                                     )
                                 }
-                            }
-                        }
-
-                        if (selectedParts.isEmpty()) {
-                            Text(
-                                "No parts consumed.",
-                                fontSize = 13.sp,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f),
-                                modifier = Modifier.padding(top = 8.dp)
-                            )
-                        } else {
-                            Spacer(modifier = Modifier.height(8.dp))
-                            selectedParts.forEach { sel ->
-                                val over = sel.qty > sel.part.stock_level
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            sel.part.part_name,
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            if (over) "Only ${sel.part.stock_level} in stock!"
-                                            else "${sel.part.internal_code} · ${sel.part.stock_level} in stock",
-                                            fontSize = 11.sp,
-                                            fontWeight = if (over) FontWeight.Bold else FontWeight.Normal,
-                                            color = if (over) WccError
-                                                    else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
-                                        )
-                                    }
-                                    QtyStepper(
-                                        qty = sel.qty,
-                                        onChange = { newQty ->
-                                            selectedParts = if (newQty <= 0) {
-                                                selectedParts.filterNot { it.part.part_id == sel.part.part_id }
-                                            } else {
-                                                selectedParts.map {
-                                                    if (it.part.part_id == sel.part.part_id) it.copy(qty = newQty) else it
-                                                }
+                                WccQtyStepper(
+                                    qty = sel.qty,
+                                    onChange = { newQty ->
+                                        selectedParts = if (newQty <= 0) {
+                                            selectedParts.filterNot { it.part.part_id == sel.part.part_id }
+                                        } else {
+                                            selectedParts.map {
+                                                if (it.part.part_id == sel.part.part_id) it.copy(qty = newQty) else it
                                             }
                                         }
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // ── PHOTO EVIDENCE (offline-queued) ──
-                    SectionCard("EVIDENCE PHOTOS", accent = WccPrimary) {
-                        val evidence by viewModel.observeEvidence(ticket.ticket_id)
-                            .collectAsState(initial = emptyList())
-                        com.example.wcc_companion_app.ui.components.PhotoEvidenceStrip(
-                            items = evidence,
-                            onAddUri = { uri, mime ->
-                                viewModel.addEvidence(ticket.ticket_id, uri, mime)
-                            },
-                            onRemove = { id -> viewModel.removeEvidence(id) },
-                        )
-                    }
-
-                    // ── ESCALATION ──
-                    SectionCard("ESCALATION", accent = TicketStatusEscalated) {
-                        ExposedDropdownMenuBox(
-                            expanded = escalateExpanded,
-                            onExpandedChange = { escalateExpanded = it }
-                        ) {
-                            OutlinedTextField(
-                                value = escalatedTo,
-                                onValueChange = {},
-                                readOnly = true,
-                                label = { Text("Escalate to") },
-                                trailingIcon = {
-                                    ExposedDropdownMenuDefaults.TrailingIcon(expanded = escalateExpanded)
-                                },
-                                colors = ExposedDropdownMenuDefaults.outlinedTextFieldColors(),
-                                modifier = Modifier.fillMaxWidth().menuAnchor()
-                            )
-                            ExposedDropdownMenu(
-                                expanded = escalateExpanded,
-                                onDismissRequest = { escalateExpanded = false }
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text(noEscalation) },
-                                    onClick = { escalatedTo = noEscalation; escalateExpanded = false }
+                                    }
                                 )
-                                teamMembers.forEach { m ->
-                                    DropdownMenuItem(
-                                        text = { Text(m.full_name) },
-                                        onClick = { escalatedTo = m.full_name; escalateExpanded = false }
-                                    )
-                                }
                             }
                         }
-                        Text(
-                            if (isEscalating)
-                                "Handing over to $escalatedTo — you can only Escalate."
-                            else
-                                "Nobody selected — you can only Finish the job.",
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
-                            modifier = Modifier.padding(top = 8.dp)
-                        )
-                    }
-
-                  })
-
-                    Spacer(modifier = Modifier.height(8.dp))
-                }
-
-                // Validation / API errors above sticky CTAs (never covered by the dock).
-                errorText?.let { msg ->
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp),
-                        shape = RoundedCornerShape(12.dp),
-                        color = WccError.copy(alpha = 0.12f),
-                        border = BorderStroke(1.dp, WccError.copy(alpha = 0.4f))
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                Icons.Default.Warning,
-                                contentDescription = null,
-                                tint = WccError,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(msg, color = WccError, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        }
                     }
                 }
 
-                // ── STICKY ACTIONS (never scroll away) ──
-                com.example.wcc_companion_app.ui.components.WccStickyActionBar {
-                    com.example.wcc_companion_app.ui.components.WccPrimaryButton(
-                        label = if (isSubmitting && isEscalating) "Escalating…" else "Escalate",
-                        onClick = { submit("escalate") },
-                        enabled = isEscalating && !isSubmitting,
-                        loading = isSubmitting && isEscalating,
-                        containerColor = TicketStatusEscalated,
-                        height = if (isLandscape) 52.dp else 60.dp,
-                        modifier = Modifier.weight(1f)
-                    )
-                    com.example.wcc_companion_app.ui.components.WccPrimaryButton(
-                        label = if (isSubmitting && !isEscalating) "Saving…" else "Finish Job",
-                        onClick = { submit("finish") },
-                        enabled = !isEscalating && !isSubmitting,
-                        loading = isSubmitting && !isEscalating,
-                        containerColor = WccSuccess,
-                        height = if (isLandscape) 52.dp else 60.dp,
-                        modifier = Modifier.weight(1f)
+                // ── PHOTO EVIDENCE (offline-queued) ──
+                WccFormSection(ModuleText.s(R.string.ui_tkt_sec_evidence), primary) {
+                    val evidence by viewModel.observeEvidence(ticket.ticket_id)
+                        .collectAsState(initial = emptyList())
+                    com.example.wcc_companion_app.ui.components.PhotoEvidenceStrip(
+                        items = evidence,
+                        onAddUri = { uri, mime ->
+                            viewModel.addEvidence(ticket.ticket_id, uri, mime)
+                        },
+                        onRemove = { id -> viewModel.removeEvidence(id) },
+                        showTitle = false,
                     )
                 }
-            }
+
+                // ── ESCALATION ──
+                WccFormSection(ModuleText.s(R.string.ui_tkt_sec_escalation), TicketStatusEscalated) {
+                    val nobody = ModuleText.s(R.string.ui_tkt_no_escalation)
+                    WccFormDropdown(
+                        label = ModuleText.s(R.string.ui_tkt_escalate_to),
+                        value = escalatedTo ?: nobody,
+                        options = listOf("" to nobody) + teamMembers.map { it.full_name to it.full_name },
+                        onPick = { escalatedTo = it.ifEmpty { null } },
+                    )
+                    Text(
+                        escalatedTo?.let { ModuleText.s(R.string.ui_tkt_handing_over, it) }
+                            ?: ModuleText.s(R.string.ui_tkt_nobody),
+                        style = type.small,
+                        color = glass.text2,
+                        modifier = Modifier.padding(top = 8.dp)
+                    )
+                }
+            })
+        }
+
+        // Validation / API errors above sticky CTAs (never covered by the dock).
+        errorText?.let { WccFormError(it, Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) }
+
+        // ── STICKY ACTIONS (never scroll away) ──
+        com.example.wcc_companion_app.ui.components.WccStickyActionBar {
+            com.example.wcc_companion_app.ui.components.WccPrimaryButton(
+                label = ModuleText.s(if (isSubmitting && isEscalating) R.string.ui_tkt_escalating else R.string.ui_tkt_escalate),
+                onClick = { submit("escalate") },
+                enabled = isEscalating && !isSubmitting,
+                loading = isSubmitting && isEscalating,
+                containerColor = TicketStatusEscalated,
+                height = if (isLandscape) 52.dp else 60.dp,
+                modifier = Modifier.weight(1f)
+            )
+            com.example.wcc_companion_app.ui.components.WccPrimaryButton(
+                label = ModuleText.s(if (isSubmitting && !isEscalating) R.string.ui_tkt_saving else R.string.ui_tkt_finish),
+                onClick = { submit("finish") },
+                enabled = !isEscalating && !isSubmitting,
+                loading = isSubmitting && !isEscalating,
+                containerColor = WccSuccess,
+                height = if (isLandscape) 52.dp else 60.dp,
+                modifier = Modifier.weight(1f)
+            )
         }
     }
 
@@ -533,108 +524,70 @@ fun TicketTakeoverScreen(
             initialMinute = current.minute,
             is24Hour = true
         )
-        AlertDialog(
-            onDismissRequest = { picking = null },
-            title = { Text(if (which == "start") "Start time" else "End time") },
-            text = { TimePicker(state = state) },
-            confirmButton = {
-                TextButton(onClick = {
+        WbSheet(onDismiss = { picking = null }, wide = true) {
+            Text(
+                ModuleText.s(if (which == "start") R.string.ui_tkt_start_time else R.string.ui_tkt_end_time),
+                style = type.panelTitle,
+                color = glass.text
+            )
+            Box(Modifier.fillMaxWidth().padding(top = 8.dp), contentAlignment = Alignment.Center) {
+                // a tint of the text colour: glass.control all but vanishes on the light sheet
+                val colors = TimePickerDefaults.colors(
+                    clockDialColor = glass.text.copy(alpha = 0.07f),
+                    timeSelectorUnselectedContainerColor = glass.text.copy(alpha = 0.07f),
+                )
+                // the dial doesn't fit a landscape phone: the numbers are typed there
+                if (isLandscape) TimeInput(state = state, colors = colors)
+                else TimePicker(state = state, colors = colors)
+            }
+            WbButtons(
+                cancel = ModuleText.s(R.string.ui_form_cancel), onCancel = { picking = null },
+                confirm = ModuleText.s(R.string.ui_form_set), enabled = true,
+                onConfirm = {
                     val updated = current.withHour(state.hour).withMinute(state.minute)
                     if (which == "start") startAt = updated else endAt = updated
                     picking = null
-                }) { Text("Set") }
-            },
-            dismissButton = { TextButton(onClick = { picking = null }) { Text("Cancel") } }
-        )
+                },
+            )
+        }
     }
 }
 
 /** Ticket context — mirrors the web's ticket-info block (equipment + the issue). */
 @Composable
 private fun ContextCard(ticket: TicketDto) {
+    val glass = LocalWccGlass.current
+    val type = LocalWccType.current
     val priorityColor = when (ticket.priority?.lowercase()) {
         "critical" -> StatusCriticalityCritical
         "high" -> StatusCriticalityHigh
         "low" -> StatusCriticalityLow
         else -> StatusCriticalityNormal
     }
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = priorityColor.copy(alpha = 0.08f),
-        border = BorderStroke(1.dp, priorityColor.copy(alpha = 0.35f))
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .glassSurface(glass, RoundedCornerShape(20.dp), elevation = 4.dp, glow = priorityColor)
+            .padding(14.dp)
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "EQUIPMENT #${ticket.equip_id}",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Black,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                    modifier = Modifier.weight(1f)
-                )
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = priorityColor.copy(alpha = 0.18f)
-                ) {
-                    Text(
-                        (ticket.priority ?: "NORMAL").uppercase(),
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Black,
-                        color = priorityColor
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                ticket.fault_desc ?: "No description",
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            val meta = listOfNotNull(
-                ticket.announced_by?.let { "Reported by $it" },
-                ticket.pic?.let { "PIC $it" },
-                ticket.report_date
-            )
-            if (meta.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    meta.joinToString(" · "),
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
-                )
-            }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            WccEyebrow(ModuleText.s(R.string.ui_tkt_equipment_no, ticket.equip_id.toString()), modifier = Modifier.weight(1f))
+            WccPill(StatusWords.priorityBadge(ticket.priority ?: "NORMAL"), priorityColor)
         }
-    }
-}
-
-@Composable
-private fun SectionCard(
-    title: String,
-    accent: Color,
-    content: @Composable ColumnScope.() -> Unit
-) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.5f),
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.25f))
-    ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(modifier = Modifier.size(6.dp).background(accent, CircleShape))
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    title,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Black,
-                    color = accent
-                )
-            }
-            Spacer(modifier = Modifier.height(12.dp))
-            content()
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            ticket.fault_desc ?: ModuleText.s(R.string.ui_search_no_description),
+            style = type.cardTitleSmall,
+            color = glass.text
+        )
+        val meta = listOfNotNull(
+            ticket.announced_by?.let { ModuleText.s(R.string.ui_tkt_reported_by, it) },
+            TicketPic.shown(ticket)?.let { ModuleText.s(R.string.ui_tkt_pic_name, it) },
+            ticket.report_date
+        )
+        if (meta.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(meta.joinToString(" · "), style = type.small, color = glass.text2)
         }
     }
 }
@@ -654,33 +607,21 @@ private fun AdaptiveTwoPane(
     if (isLandscape) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(14.dp)
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) { left() }
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) { right() }
         }
     } else {
-        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             left()
             right()
-        }
-    }
-}
-
-/** Side-by-side in landscape (like the web's grid-2), stacked in portrait. */
-@Composable
-private fun FormRow(isLandscape: Boolean, content: @Composable RowScope.() -> Unit) {
-    if (isLandscape) {
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) { content() }
-    } else {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) { content() }
         }
     }
 }
@@ -692,148 +633,126 @@ private fun TimeField(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    Surface(
-        modifier = modifier.clickable(
-            indication = null,
-            interactionSource = remember { MutableInteractionSource() },
-            onClick = onClick
-        ),
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f))
+    val glass = LocalWccGlass.current
+    val type = LocalWccType.current
+    val i = remember { MutableInteractionSource() }
+    Column(
+        modifier = modifier
+            .pressScale(i)
+            .glassControl(glass, RoundedCornerShape(16.dp), hairline = true)
+            .clickable(i, indication = null, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
     ) {
-        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-            Text(
-                label,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
+        Text(label, style = type.small, color = glass.text2, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Spacer(modifier = Modifier.height(2.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                Icons.Rounded.Schedule,
+                contentDescription = null,
+                tint = toneText(MaterialTheme.colorScheme.primary, glass.isDark),
+                modifier = Modifier.size(16.dp)
             )
-            Spacer(modifier = Modifier.height(2.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    Icons.Default.Schedule,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(15.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    value.format(TIME_FMT),
-                    fontSize = 19.sp,
-                    fontWeight = FontWeight.Black,
-                    maxLines = 1,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-            }
-            // Own line so the month is never clipped by the narrow field.
-            Text(
-                value.format(DATE_FMT),
-                fontSize = 11.sp,
-                maxLines = 1,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
-            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(value.format(TIME_FMT), style = type.number, maxLines = 1, color = glass.text)
         }
+        // Own line so the month is never clipped by the narrow field.
+        Text(value.format(DATE_FMT), style = type.small, maxLines = 1, color = glass.text2)
     }
 }
 
 /** The wrench time that was previously always zero. */
 @Composable
 private fun DurationBanner(minutes: Long) {
+    val glass = LocalWccGlass.current
+    val type = LocalWccType.current
     val invalid = minutes < 0
-    val color = if (invalid) WccError else WccPrimary
+    val hue = if (invalid) WccStatus.Red else MaterialTheme.colorScheme.primary
+    val tone = toneText(hue, glass.isDark)
     val label = when {
-        invalid -> "End is before start"
-        minutes < 60 -> "$minutes min"
-        else -> "${minutes / 60}h ${minutes % 60}m"
+        invalid -> ModuleText.s(R.string.ui_tkt_end_before_start)
+        minutes < 60 -> ModuleText.s(R.string.ui_tkt_min, minutes.toInt())
+        else -> ModuleText.s(R.string.ui_tkt_h_m, (minutes / 60).toInt(), (minutes % 60).toInt())
     }
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        color = color.copy(alpha = 0.12f),
-        border = BorderStroke(1.dp, color.copy(alpha = 0.4f))
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(hue.copy(alpha = if (glass.isDark) 0.16f else 0.10f), RoundedCornerShape(14.dp))
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                "WRENCH TIME",
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Black,
-                color = color.copy(alpha = 0.8f),
-                modifier = Modifier.weight(1f)
-            )
-            Text(label, fontSize = 20.sp, fontWeight = FontWeight.Black, color = color)
-        }
+        WccEyebrow(ModuleText.s(R.string.ui_tkt_wrench_time), color = tone, modifier = Modifier.weight(1f))
+        Text(label, style = type.cardTitleSmall, color = tone)
     }
 }
 
 @Composable
 private fun QuickChip(text: String, onClick: () -> Unit) {
-    Surface(
-        modifier = Modifier.clickable(
-            indication = null,
-            interactionSource = remember { MutableInteractionSource() },
-            onClick = onClick
-        ),
-        shape = RoundedCornerShape(50),
-        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
-    ) {
-        Text(
-            text,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.primary
-        )
-    }
-}
-
-/** Large +/- targets — usable with gloves. */
-@Composable
-private fun QtyStepper(qty: Int, onChange: (Int) -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        StepButton(Icons.Default.Remove, "Decrease") { onChange(qty - 1) }
-        Text(
-            qty.toString(),
-            modifier = Modifier.widthIn(min = 36.dp).padding(horizontal = 6.dp),
-            fontSize = 17.sp,
-            fontWeight = FontWeight.Black,
-            color = MaterialTheme.colorScheme.onSurface,
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center
-        )
-        StepButton(Icons.Default.Add, "Increase") { onChange(qty + 1) }
-    }
-}
-
-@Composable
-private fun StepButton(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    description: String,
-    onClick: () -> Unit
-) {
+    val glass = LocalWccGlass.current
+    val i = remember { MutableInteractionSource() }
     Box(
         modifier = Modifier
-            .size(40.dp)
-            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f), CircleShape)
-            .border(
-                BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-                CircleShape
-            )
-            .clickable(
-                indication = null,
-                interactionSource = remember { MutableInteractionSource() },
-                onClick = onClick
-            ),
+            .heightIn(min = 48.dp)
+            .pressScale(i)
+            .glassControl(glass, RoundedCornerShape(50), hairline = true)
+            .clickable(i, indication = null, onClick = onClick)
+            .padding(horizontal = 16.dp),
         contentAlignment = Alignment.Center
     ) {
-        Icon(
-            icon,
-            contentDescription = description,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(20.dp)
-        )
+        Text(text, style = LocalWccType.current.chip, color = toneText(MaterialTheme.colorScheme.primary, glass.isDark), maxLines = 1)
+    }
+}
+
+/** CA-30 / OP-71: how a start before the report is recorded, or why the machine refuses it. */
+@Composable
+private fun BackfillBlock(
+    check: TakeoverTiming.StartCheck,
+    reportedAt: LocalDateTime?,
+    mode: TakeoverTiming.BackfillMode?,
+    onMode: (TakeoverTiming.BackfillMode) -> Unit,
+    reason: String,
+    onReason: (String) -> Unit,
+) {
+    val glass = LocalWccGlass.current
+    val type = LocalWccType.current
+    when (check) {
+        is TakeoverTiming.StartCheck.BeforePreviousClose -> {
+            Spacer(modifier = Modifier.height(12.dp))
+            WccFormError(TakeoverTiming.previousCloseMessage(check))
+        }
+        TakeoverTiming.StartCheck.NeedsBackfill -> {
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(
+                reportedAt?.let { ModuleText.s(R.string.ui_tkt_before_report_at, TakeoverTiming.label(it, LocalDate.now())) }
+                    ?: ModuleText.s(R.string.ui_tkt_before_report),
+                style = type.value,
+                color = glass.text,
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            // stacked, full width: both choices always visible and easy to hit with gloves
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                WccFormChoice(
+                    label = ModuleText.s(R.string.ui_tkt_move_report),
+                    selected = mode == TakeoverTiming.BackfillMode.CORRECT_REPORT,
+                    onClick = { onMode(TakeoverTiming.BackfillMode.CORRECT_REPORT) },
+                )
+                WccFormChoice(
+                    label = ModuleText.s(R.string.ui_tkt_keep_report),
+                    selected = mode == TakeoverTiming.BackfillMode.BACKFILL,
+                    onClick = { onMode(TakeoverTiming.BackfillMode.BACKFILL) },
+                )
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedTextField(
+                value = reason,
+                onValueChange = onReason,
+                label = { Text(ModuleText.s(R.string.ui_tkt_reason_required)) },
+                supportingText = { Text("${reason.trim().length} / ${TakeoverTiming.REASON_MAX}") },
+                maxLines = 3,
+                shape = RoundedCornerShape(16.dp),
+                colors = wbFieldColors(),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        TakeoverTiming.StartCheck.Ok -> Unit
     }
 }

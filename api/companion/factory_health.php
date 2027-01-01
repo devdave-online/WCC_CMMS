@@ -2,10 +2,9 @@
 /**
  * Companion — factory health snapshot (read-only).
  *
- * Maths cloned from _maint/active_tickets.php Factory Health panel
- * (does NOT modify that page):
- *   total_machines = COUNT(equipment)
- *   down_machines  = unique equip_id among live tickets
+ * The engine's count (inc/kpi.php wcc_kpi_available_now), the same as the Factory Health panel on _maint/active_tickets.php:
+ *   total_machines = machines in service now: ONLINE, not retired, no placeholder
+ *   down_machines  = those with a live ticket, a machine-check ticket not counted
  *   health_pct     = (total - down) / total * 100  (100 if no equipment)
  *   band: healthy ≥90, degraded ≥75, critical <75
  *
@@ -21,22 +20,31 @@ require_once __DIR__ . '/../../inc/api_guard.php';
 $pdo = get_wcc_db_connection();
 
 // Companion may arrive with PHPSESSID (loginForm) OR Basic Auth only.
+/* Basic: the sign-in throttle every surface shares (none here until 2026-10-12), identity for this
+   request only (it used to become a cookie session), refused while the picture passcode is on. */
+/* a paired device first (inc/devices.php): the companion's way in while the passcode is on */
+require_once __DIR__ . '/../../inc/devices.php';
+if (wcc_device_token_from_request() !== '') {
+    $dev = wcc_device_auth($pdo);
+    if (!$dev['ok']) {
+        [$code, $msg] = wcc_device_refusal($dev);
+        http_response_code($code);
+        echo json_encode(['status' => 'error', 'message' => $msg]);
+        exit;
+    }
+}
 if (!isset($_SESSION['user_id']) && isset($_SERVER['PHP_AUTH_USER'], $_SERVER['PHP_AUTH_PW'])) {
-    $st = $pdo->prepare('SELECT * FROM users WHERE username = ? LIMIT 1');
-    $st->execute([$_SERVER['PHP_AUTH_USER']]);
-    $u = $st->fetch(PDO::FETCH_ASSOC);
-    if ($u && password_verify($_SERVER['PHP_AUTH_PW'], $u['password_hash'])) {
-        $st_status = strtolower(trim((string)($u['status'] ?? 'active')));
-        if ($st_status === '' || $st_status === 'active') {
-            $_SESSION['user_id'] = (int)$u['user_id'];
-            $_SESSION['username'] = $u['username'];
-            $_SESSION['full_name'] = $u['full_name'] ?? '';
-            $_SESSION['role_level'] = (int)$u['role_level'];
-        }
+    require_once __DIR__ . '/../../inc/signin.php';
+    $basic = wcc_signin_basic($pdo);
+    if (!$basic['ok']) {
+        http_response_code(wcc_signin_basic_status($basic));
+        echo json_encode(['status' => 'error', 'message' => wcc_signin_basic_message($basic)]);
+        exit;
     }
 }
 
 if (!isset($_SESSION['user_id'])) {
+    http_response_code(401);  // was echoing an auth failure with HTTP 200. Audit 2026-09-06
     echo json_encode(['status' => 'error', 'message' => 'Unauthorized']);
     exit;
 }
@@ -57,9 +65,10 @@ try {
     ");
     $tickets = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
-    $total_machines = (int)$pdo->query('SELECT COUNT(*) FROM equipment')->fetchColumn();
+    require_once __DIR__ . '/../../inc/kpi.php';
+    $health = wcc_kpi_available_now($pdo);
+    $total_machines = $health['total'];
 
-    $equipIds = [];
     $by_status = [
         'OPEN' => 0,
         'ESCALATED' => 0,
@@ -71,17 +80,11 @@ try {
         if (isset($by_status[$st])) {
             $by_status[$st]++;
         }
-        $eid = $t['equip_id'] ?? null;
-        if ($eid !== null && $eid !== '') {
-            $equipIds[(string)$eid] = true;
-        }
     }
-    $down_machines = count($equipIds);
+    $down_machines = $health['down'];
     $live_tickets = count($tickets);
 
-    $health_pct = $total_machines > 0
-        ? round((($total_machines - $down_machines) / $total_machines) * 100, 1)
-        : 100.0;
+    $health_pct = $health['pct'];
 
     if ($health_pct >= 90) {
         $band = 'healthy';

@@ -1,0 +1,168 @@
+/* PPCL - Run a checklist (_ppcl/execute.php). Mobile first: one column of large touch targets on a handheld,
+   the parameters side by side from 1100 px. Built on the CMMS tokens (css/global.css) and the People &
+   Competence components (css/pcm.css); logical properties only, so RTL needs nothing. */
+
+.ppcl-exe { max-width: 1240px; }
+
+/* ------------------------------------------------------------------ the three steps */
+.ppcl-exe-steps { list-style: none; display: flex; gap: var(--space-2, 8px); margin: 0 0 var(--space-5); padding: 0; }
+.ppcl-exe-steps li {
+    flex: 1 1 0; display: flex; align-items: center; gap: 8px; min-width: 0;
+    padding: 10px 12px; border-radius: var(--radius-lg, 12px); border: 1px solid var(--panel-border);
+    background: var(--panel-bg); color: var(--text-muted); font-size: 0.92em; font-weight: 600;
+}
+.ppcl-exe-steps li.is-current { border-color: var(--text-accent); color: var(--text-primary); box-shadow: inset 0 -3px 0 var(--text-accent); }
+.ppcl-exe-steps li.is-done { color: var(--success); }
+.ppcl-exe-step-n {
+    flex: none; display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 50%;
+    border: 1px solid currentColor; font-size: 0.85em; font-variant-numeric: tabular-nums;
+}
+
+/* ------------------------------------------------------------------ where */
+.ppcl-exe-quick { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-3); }
+.ppcl-exe-quick li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.ppcl-exe-where select, .ppcl-exe-where button { min-height: 44px; }
+
+/* ------------------------------------------------------------------ the configuration being run */
+.ppcl-exe-context h2 { margin-bottom: 6px; }
+.ppcl-exe-path { margin: 0 0 4px; color: var(--text-muted); font-size: 0.85em; overflow-wrap: anywhere; }
+.ppcl-exe-line { margin: 0 0 6px; color: var(--text-secondary); }
+.ppcl-exe-who { color: var(--text-primary); font-weight: 600; }
+
+.ppcl-exe-sethead { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 16px; }
+.ppcl-exe-sethead h2 { margin: 0; }
+.ppcl-exe-setof { color: var(--text-accent); font-weight: 600; font-variant-numeric: tabular-nums; }
+.ppcl-exe-progress { display: block; width: 100%; height: 6px; margin: var(--space-3) 0 var(--space-5); accent-color: var(--text-accent); }
+
+/* ------------------------------------------------------------------ one parameter */
+.ppcl-exe-checks { display: grid; grid-template-columns: 1fr; gap: var(--space-4); }
+.ppcl-exe-param {
+    margin: 0; min-width: 0; padding: var(--space-4); border-radius: var(--radius-lg, 12px);
+    border: 1px solid var(--panel-border); background: var(--surface-1, var(--panel-bg));
+}
+.ppcl-exe-param legend { padding: 0 6px; font-weight: 600; color: var(--text-primary); font-size: 1.02em; }
+.ppcl-exe-must { color: var(--danger); text-decoration: none; cursor: help; }
+.ppcl-exe-limits { margin: 0 0 6px; color: var(--text-secondary); font-size: 0.88em; font-variant-numeric: tabular-nums; unicode-bidi: plaintext; }
+.ppcl-exe-method { margin: 0 0 6px; color: var(--text-muted); font-size: 0.82em; }
+.ppcl-exe-input { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.ppcl-exe-input > input, .ppcl-exe-input > select, .ppcl-exe-input > textarea {
+    flex: 1 1 200px; min-width: 0; min-height: 48px; padding: 10px 12px; font: inherit; font-size: 1.05em;
+    border-radius: 8px; border: 1px solid var(--input-border); background: var(--input-bg); color: var(--text-primary);
+}
+.ppcl-exe-input > textarea { min-height: 72px; }
+.ppcl-exe-param .is-in { border-color: var(--success); box-shadow: 0 0 0 2px var(--success-bg); }
+.ppcl-exe-param .is-out { border-color: var(--danger); box-shadow: 0 0 0 2px var(--danger-bg); }
+.ppcl-exe-status { flex: none; }
+
+.ppcl-exe-samples { flex: 1 1 100%; display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; }
+.ppcl-exe-samples label { display: flex; flex-direction: column; gap: 2px; font-size: 0.8em; color: var(--text-muted); font-weight: 600; }
+.ppcl-exe-samples input {
+    min-height: 44px; padding: 8px 10px; font: inherit; border-radius: 8px;
+    border: 1px solid var(--input-border); background: var(--input-bg); color: var(--text-primary); min-width: 0;
+}
+.ppcl-exe-mean { margin: 0; flex: 1 1 auto; color: var(--text-secondary); font-size: 0.9em; }
+.ppcl-exe-mean output { font-weight: 700; color: var(--text-primary); font-variant-numeric: tabular-nums; unicode-bidi: plaintext; }
+
+.ppcl-exe-check { display: inline-flex; align-items: center; gap: 10px; min-height: 48px; padding: 0 12px; flex: 1 1 200px;
+                  border: 1px solid var(--input-border); border-radius: 8px; background: var(--input-bg); cursor: pointer; }
+.ppcl-exe-check input { width: 24px; height: 24px; }
+
+.ppcl-exe-approval { margin: 8px 0 0; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ppcl-exe-approval[hidden] { display: none; }
+.ppcl-exe-approved, .ppcl-exe-ov { color: var(--warning); font-weight: 600; font-size: 0.88em; }
+
+.ppcl-exe-trend { margin: 8px 0 0; color: var(--text-muted); font-size: 0.82em; display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; }
+.ppcl-exe-tv { font-variant-numeric: tabular-nums; unicode-bidi: plaintext; color: var(--text-secondary); }
+.ppcl-exe-tv.is-pass { color: var(--success); }
+.ppcl-exe-tv.is-fail { color: var(--danger); }
+.ppcl-exe-tv.is-approved { color: var(--warning); }
+
+.ppcl-exe-comment { display: flex; flex-direction: column; gap: 4px; margin-top: 10px; font-size: 0.82em; color: var(--text-muted); }
+.ppcl-exe-comment input {
+    min-height: 40px; padding: 8px 10px; font: inherit; font-size: 1.05em; border-radius: 8px;
+    border: 1px solid var(--input-border); background: var(--input-bg); color: var(--text-primary);
+}
+
+/* ------------------------------------------------------------------ actions: sticky on a handheld */
+.ppcl-exe-errors ul { margin: 0; padding-inline-start: 20px; }
+.ppcl-exe-actions {
+    position: sticky; bottom: 0; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px 16px;
+    margin: var(--space-5) calc(-1 * var(--space-4)) calc(-1 * var(--space-4)); padding: var(--space-3) var(--space-4);
+    background: var(--panel-bg); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+    border-top: 1px solid var(--panel-border); border-radius: 0 0 var(--radius-xl) var(--radius-xl);
+}
+.ppcl-exe-saved { flex: 1 1 auto; color: var(--text-muted); font-size: 0.85em; }
+.ppcl-exe-primary { min-height: 52px; padding-inline: 28px; font-size: 1.05em; }
+.ppcl-exe-discard { margin: 0 0 var(--space-6); display: flex; justify-content: flex-end; }
+
+/* ------------------------------------------------------------------ sign-off */
+.ppcl-exe-sumset { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: var(--space-4) 0 var(--space-2, 8px); font-size: 1em; }
+.ppcl-exe-renew { margin: 8px 0 0; padding-inline-start: 20px; }
+.ppcl-exe-renew li { margin-bottom: 6px; }
+.ppcl-exe-signoff input, .ppcl-exe-signoff select, .ppcl-exe-signoff textarea { min-height: 44px; }
+.ppcl-exe-signoff input[readonly] { opacity: 0.8; }
+.ppcl-exe-sigwrap { display: flex; flex-direction: column; gap: 6px; }
+.ppcl-exe-siglabel { font-size: 0.88em; color: var(--text-secondary); }
+.ppcl-exe-pad {
+    display: block; width: 100%; max-width: 640px; height: 170px; touch-action: none; cursor: crosshair;
+    background: var(--slate-50); border: 2px dashed var(--panel-border); border-radius: var(--radius-lg, 12px);
+}
+.ppcl-exe-sigwrap .pcm-toolbar { margin: 0; max-width: 640px; justify-content: space-between; }
+
+/* ------------------------------------------------------------------ engineer approval dialog */
+.ppcl-exe-apcard {
+    display: flex; flex-direction: column; gap: 4px; margin: var(--space-3) 0; padding: 10px 12px; border-radius: 8px;
+    background: var(--danger-bg); border: 1px solid var(--danger-border); color: var(--text-primary);
+}
+.ppcl-exe-apcard #ppclExeApValue { color: var(--danger); font-weight: 600; unicode-bidi: plaintext; }
+.ppcl-exe-apform { grid-template-columns: 1fr; }
+.ppcl-exe-apform input, .ppcl-exe-apform select { min-height: 44px; }
+
+/* ------------------------------------------------------------------ done */
+.ppcl-exe-done h2 { font-size: 1.4em; }
+
+/* ------------------------------------------------------------------ wider screens */
+@media (min-width: 1100px) {
+    .ppcl-exe-checks { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .ppcl-exe-param { padding: var(--space-5); }
+}
+@media (max-width: 768px) {
+    .ppcl-exe-steps li { padding: 8px; font-size: 0.82em; }
+    .ppcl-exe-actions { margin-inline: calc(-1 * var(--space-4)); }
+    .ppcl-exe-primary { flex: 1 1 100%; }
+    .ppcl-exe-pad { height: 200px; }
+}
+@media (max-width: 420px) {
+    .ppcl-exe-steps { flex-direction: column; }
+}
+
+/* ------------------------------------------------------------------ signatures and pins (OP-12, OP-15) */
+.ppcl-exe-titlerow { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
+.ppcl-exe-titlerow h2 { margin: 0 0 6px; }
+.ppcl-exe-pin { min-height: 36px; white-space: nowrap; }
+.ppcl-exe-pin.is-pinned { background: var(--warning-bg); color: var(--warning); border-color: var(--warning-border); }
+.ppcl-exe-setsig { margin-block-start: var(--space-5); padding-block-start: var(--space-4); border-block-start: 1px solid var(--panel-border); }
+.ppcl-exe-setsig .hint { font-size: 0.85em; color: var(--text-muted); }
+.ppcl-exe-pad-sm { height: 140px; }
+.ppcl-exe-siglist { list-style: none; margin: 0 0 var(--space-3); padding: 0; display: flex; flex-direction: column; gap: var(--space-3); }
+.ppcl-exe-siglist li { line-height: 1.9; overflow-wrap: anywhere; }
+.ppcl-exe-overrate { margin-block: var(--space-3) var(--space-4); }
+@media (max-width: 768px) {
+    .ppcl-exe-pad-sm { height: 160px; }
+}
+
+/* ------------------------------------------------------------------ X-10: values sent to an engineer */
+.ppcl-exe-req { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 6px 0 0; }
+.ppcl-exe-reqstate { white-space: normal; text-align: start; line-height: 1.4; overflow-wrap: anywhere; }
+.ppcl-exe-send { display: flex; flex-direction: column; gap: 8px; margin-block: var(--space-3); padding: 10px 12px; border-radius: 8px;
+    border: 1px solid var(--panel-border); background: var(--btn-hover-bg); }
+.ppcl-exe-send h4, .ppcl-exe-or { margin: 0; font-size: 0.95em; }
+.ppcl-exe-send .pill-btn { align-self: flex-start; min-height: 44px; }
+.ppcl-exe-sendnote { display: flex; flex-direction: column; gap: 4px; font-size: 0.88em; color: var(--text-secondary); }
+.ppcl-exe-sendnote textarea { padding: 8px 10px; border-radius: 6px; background: var(--input-bg); border: 1px solid var(--input-border);
+    color: var(--text-primary); font: inherit; min-height: 44px; }
+.ppcl-exe-or { margin-block-start: var(--space-4); color: var(--text-secondary); }
+.ppcl-exe-earlier .ppcl-exe-renew li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+#ppclExeRmInputs { margin-block: var(--space-3); }
+#ppclExeRmInputs input { min-height: 44px; }
+.ppcl-exe-sigwrap[hidden] { display: none; }   /* the class's flex must not show a pad the set does not need */

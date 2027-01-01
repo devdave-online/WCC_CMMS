@@ -7,4 +7,6 @@
     <color name="teal_700">#FF018786</color>
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
+    <!-- CA-27 Brand intro: the splash / starting-window navy (WccCanvas.top dark) -->
+    <color name="wcc_splash">#FF0A0F1D</color>
 </resources>

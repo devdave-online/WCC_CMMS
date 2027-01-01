@@ -1,0 +1,395 @@
+{
+ "status": "success",
+ "store": {
+  "version": 2,
+  "meta": {
+   "currentUser": "Administrator",
+   "theme": "light",
+   "recordSeq": 9031,
+   "retentionYears": 15
+  },
+  "buildings": [
+   {
+    "id": "x07_bld",
+    "name": "X07 Building",
+    "description": "X07 test data",
+    "createdAt": "2026-10-28T13:36:14+02:00",
+    "updatedAt": "2026-10-28T13:36:14+02:00"
+   }
+  ],
+  "projects": [
+   {
+    "id": "x07_prj",
+    "buildingId": "x07_bld",
+    "name": "X07 Project",
+    "description": "X07 test data",
+    "createdAt": "2026-10-28T13:36:14+02:00",
+    "updatedAt": "2026-10-28T13:36:14+02:00"
+   }
+  ],
+  "productFamilies": [
+   {
+    "id": "x07_fam",
+    "projectId": "x07_prj",
+    "name": "X07 Family",
+    "description": "X07 test data",
+    "createdAt": "2026-10-28T13:36:14+02:00",
+    "updatedAt": "2026-10-28T13:36:14+02:00"
+   }
+  ],
+  "products": [
+   {
+    "id": "x07_prd",
+    "productFamilyId": "x07_fam",
+    "name": "X07 Product",
+    "description": "X07 test data",
+    "createdAt": "2026-10-28T13:36:14+02:00",
+    "updatedAt": "2026-10-28T13:36:14+02:00"
+   }
+  ],
+  "processes": [
+   {
+    "id": "x07_cfg3",
+    "productId": "x07_prd",
+    "name": "X07 Seal check",
+    "description": "X07 test data",
+    "parameters": [
+     {
+      "id": "p_temp",
+      "label": "Seal temperature",
+      "type": "number",
+      "required": true,
+      "helpText": "",
+      "unit": "°C",
+      "min": 180,
+      "max": 210,
+      "step": null,
+      "sampleCount": 1,
+      "varLength": null,
+      "options": null,
+      "isSpecialCharacteristic": false,
+      "controlMethod": "",
+      "measurementMethod": "",
+      "order": 0
+     }
+    ],
+    "parameterSets": [
+     {
+      "id": "s1",
+      "name": "Sealing",
+      "order": 0,
+      "requireSignature": true,
+      "parameters": [
+       {
+        "id": "p_temp",
+        "label": "Seal temperature",
+        "type": "number",
+        "required": true,
+        "helpText": "",
+        "unit": "°C",
+        "min": 180,
+        "max": 210,
+        "step": null,
+        "sampleCount": 1,
+        "varLength": null,
+        "options": null,
+        "isSpecialCharacteristic": false,
+        "controlMethod": "",
+        "measurementMethod": "",
+        "order": 0
+       }
+      ]
+     }
+    ],
+    "assignedLineIds": [
+     "x07_la",
+     "x07_lb"
+    ],
+    "lineParamOverrides": [],
+    "pinned": false,
+    "useCount": 0,
+    "lastUsedAt": null,
+    "revision": 1,
+    "sourceTemplateId": null,
+    "sourceTemplateRevision": null,
+    "createdAt": "2026-10-28T13:36:14+02:00",
+    "updatedAt": "2026-10-28T13:36:14+02:00"
+   },
+   {
+    "id": "x07_cfg1",
+    "productId": "x07_prd",
+    "name": "X07 Torque check",
+    "description": "X07 test data",
+    "parameters": [
+     {
+      "id": "p_num",
+      "label": "Torque",
+      "type": "number",
+      "required": true,
+      "helpText": "",
+      "unit": "Nm",
+      "min": 0,
+      "max": 10,
+      "step": null,
+      "sampleCount": 1,
+      "varLength": null,
+      "options": null,
+      "isSpecialCharacteristic": false,
+      "controlMethod": "",
+      "measurementMethod": "",
+      "order": 0
+     },
+     {
+      "id": "p_yes",
+      "label": "Leak free",
+      "type": "yesno",
+      "required": true,
+      "helpText": "",
+      "unit": null,
+      "min": null,
+      "max": null,
+      "step": null,
+      "sampleCount": 1,
+      "varLength": null,
+      "options": null,
+      "isSpecialCharacteristic": false,
+      "controlMethod": "",
+      "measurementMethod": "",
+      "order": 1
+     },
+     {
+      "id": "p_samp",
+      "label": "Diameter",
+      "type": "number",
+      "required": true,
+      "helpText": "",
+      "unit": "mm",
+      "min": 1,
+      "max": 2,
+      "step": null,
+      "sampleCount": 3,
+      "varLength": null,
+      "options": null,
+      "isSpecialCharacteristic": false,
+      "controlMethod": "",
+      "measurementMethod": "",
+      "order": 0
+     }
+    ],
+    "parameterSets": [
+     {
+      "id": "s1",
+      "name": "Assembly",
+      "order": 0,
+      "requireSignature": false,
+      "parameters": [
+       {
+        "id": "p_num",
+        "label": "Torque",
+        "type": "number",
+        "required": true,
+        "helpText": "",
+        "unit": "Nm",
+        "min": 0,
+        "max": 10,
+        "step": null,
+        "sampleCount": 1,
+        "varLength": null,
+        "options": null,
+        "isSpecialCharacteristic": false,
+        "controlMethod": "",
+        "measurementMethod": "",
+        "order": 0
+       },
+       {
+        "id": "p_yes",
+        "label": "Leak free",
+        "type": "yesno",
+        "required": true,
+        "helpText": "",
+        "unit": null,
+        "min": null,
+        "max": null,
+        "step": null,
+        "sampleCount": 1,
+        "varLength": null,
+        "options": null,
+        "isSpecialCharacteristic": false,
+        "controlMethod": "",
+        "measurementMethod": "",
+        "order": 1
+       }
+      ]
+     },
+     {
+      "id": "s2",
+      "name": "Dimensions",
+      "order": 1,
+      "requireSignature": false,
+      "parameters": [
+       {
+        "id": "p_samp",
+        "label": "Diameter",
+        "type": "number",
+        "required": true,
+        "helpText": "",
+        "unit": "mm",
+        "min": 1,
+        "max": 2,
+        "step": null,
+        "sampleCount": 3,
+        "varLength": null,
+        "options": null,
+        "isSpecialCharacteristic": false,
+        "controlMethod": "",
+        "measurementMethod": "",
+        "order": 0
+       }
+      ]
+     }
+    ],
+    "assignedLineIds": [
+     "x07_la",
+     "x07_lb"
+    ],
+    "lineParamOverrides": [],
+    "pinned": false,
+    "useCount": 2,
+    "lastUsedAt": "2026-10-28T13:06:00+02:00",
+    "revision": 1,
+    "sourceTemplateId": null,
+    "sourceTemplateRevision": null,
+    "createdAt": "2026-10-28T13:36:14+02:00",
+    "updatedAt": "2026-10-28T13:36:14+02:00"
+   },
+   {
+    "id": "x07_cfg2",
+    "productId": "x07_prd",
+    "name": "X07 Visual check",
+    "description": "X07 test data",
+    "parameters": [
+     {
+      "id": "p_ok",
+      "label": "Surface clean",
+      "type": "yesno",
+      "required": true,
+      "helpText": "",
+      "unit": null,
+      "min": null,
+      "max": null,
+      "step": null,
+      "sampleCount": 1,
+      "varLength": null,
+      "options": null,
+      "isSpecialCharacteristic": false,
+      "controlMethod": "",
+      "measurementMethod": "",
+      "order": 0
+     },
+     {
+      "id": "p_note",
+      "label": "Remark",
+      "type": "text",
+      "required": false,
+      "helpText": "",
+      "unit": null,
+      "min": null,
+      "max": null,
+      "step": null,
+      "sampleCount": 1,
+      "varLength": 80,
+      "options": null,
+      "isSpecialCharacteristic": false,
+      "controlMethod": "",
+      "measurementMethod": "",
+      "order": 1
+     }
+    ],
+    "parameterSets": [
+     {
+      "id": "s1",
+      "name": "Visual",
+      "order": 0,
+      "requireSignature": false,
+      "parameters": [
+       {
+        "id": "p_ok",
+        "label": "Surface clean",
+        "type": "yesno",
+        "required": true,
+        "helpText": "",
+        "unit": null,
+        "min": null,
+        "max": null,
+        "step": null,
+        "sampleCount": 1,
+        "varLength": null,
+        "options": null,
+        "isSpecialCharacteristic": false,
+        "controlMethod": "",
+        "measurementMethod": "",
+        "order": 0
+       },
+       {
+        "id": "p_note",
+        "label": "Remark",
+        "type": "text",
+        "required": false,
+        "helpText": "",
+        "unit": null,
+        "min": null,
+        "max": null,
+        "step": null,
+        "sampleCount": 1,
+        "varLength": 80,
+        "options": null,
+        "isSpecialCharacteristic": false,
+        "controlMethod": "",
+        "measurementMethod": "",
+        "order": 1
+       }
+      ]
+     }
+    ],
+    "assignedLineIds": [
+     "x07_la",
+     "x07_lb"
+    ],
+    "lineParamOverrides": [],
+    "pinned": false,
+    "useCount": 1,
+    "lastUsedAt": "2026-10-28T11:36:00+02:00",
+    "revision": 1,
+    "sourceTemplateId": null,
+    "sourceTemplateRevision": null,
+    "createdAt": "2026-10-28T13:36:14+02:00",
+    "updatedAt": "2026-10-28T13:36:14+02:00"
+   }
+  ],
+  "configTemplates": [],
+  "productionLines": [
+   {
+    "id": "x07_la",
+    "name": "X07 Line A",
+    "code": "X07A",
+    "buildingId": "x07_bld",
+    "active": true,
+    "createdAt": "2026-10-28T13:36:14+02:00",
+    "updatedAt": "2026-10-28T13:36:14+02:00"
+   },
+   {
+    "id": "x07_lb",
+    "name": "X07 Line B",
+    "code": "X07B",
+    "buildingId": "x07_bld",
+    "active": true,
+    "createdAt": "2026-10-28T13:36:14+02:00",
+    "updatedAt": "2026-10-28T13:36:14+02:00"
+   }
+  ],
+  "records": [],
+  "drafts": []
+ },
+ "serverTime": "2026-10-28T14:20:00+02:00",
+ "source": "mysql"
+}

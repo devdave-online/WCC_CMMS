@@ -1,4 +1,6 @@
 <?php
+
+require_once __DIR__ . '/../inc/i18n.php';   /* __() / __e() below - loaded here, not assumed */
 /**
  * Document upload for Equipment (legacy) and Tooling.
  *
@@ -8,26 +10,25 @@
  *   equip_id   — required for equipment
  *   tooling_id — required for tooling
  *
- * Equipment path is unchanged for admin_panel (equip_id only, manage_settings).
- * Tooling allows manage_toolings OR manage_settings.
+ * DR-07 A16 (David, 2026-10-21: "owner: each vault"): equipment needs manage_equipment, tooling manage_toolings - the
+ * permission of the vault that owns the record. It used to be manage_settings for equipment (the Admin Panel's dialog,
+ * now gone) and any of three for tooling. The upload is audited; api/delete_document.php deletes one.
  */
 header('Content-Type: application/json');
 require_once __DIR__ . '/../inc/db.php';
 require_once __DIR__ . '/../inc/session.php';
 
 try {
-    // Align with api_guard: accept user_id or username (some session rebuilds set only user_id briefly)
-    if (!isset($_SESSION['username']) && !isset($_SESSION['user_id'])) {
-        echo json_encode(['status' => 'error', 'message' => 'Unauthorized']);
-        exit;
-    }
+    /* OP-80: sign-in first - the guard answers 401 itself and takes a paired phone's token - then CSRF,
+       which a header-authenticated app is exempt from. CSRF used to run first and refused the phone. */
     require_once __DIR__ . '/../inc/api_guard.php';
+    api_guard_login();
     require_once __DIR__ . '/../rbac.php';
     require_once __DIR__ . '/../inc/csrf.php';
     wcc_csrf_require_json($_POST['csrf'] ?? null);
 
     if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
-        echo json_encode(['status' => 'error', 'message' => 'Invalid method']);
+        echo json_encode(['status' => 'error', 'message' => __('api.msg.invalid_method')]);
         exit;
     }
 
@@ -46,19 +47,14 @@ try {
         }
     }
     if (!in_array($entity, ['equipment', 'tooling'], true)) {
-        echo json_encode(['status' => 'error', 'message' => 'Invalid entity. Use equipment or tooling.']);
+        echo json_encode(['status' => 'error', 'message' => __('api.msg.invalid_entity_use_equipment_or_tooling')]);
         exit;
     }
 
     if ($entity === 'equipment') {
-        api_guard_perm('manage_settings');
+        api_guard_perm('manage_equipment');
     } else {
-        // Vault operators: manage_toolings (or legacy manage_equipment) or settings
-        if (!can('manage_toolings') && !can('manage_equipment') && !can('manage_settings')) {
-            http_response_code(403);
-            echo json_encode(['status' => 'error', 'message' => 'Forbidden — need manage_toolings.']);
-            exit;
-        }
+        api_guard_perm('manage_toolings');
     }
 
     $doc_title = trim((string)($_POST['doc_title'] ?? ''));
@@ -69,25 +65,25 @@ try {
     }
 
     if ($doc_title === '' || !isset($_FILES['doc_file'])) {
-        echo json_encode(['status' => 'error', 'message' => 'Missing required fields or file']);
+        echo json_encode(['status' => 'error', 'message' => __('api.msg.missing_required_fields_or_file')]);
         exit;
     }
     if ($entity === 'equipment' && $equip_id <= 0) {
-        echo json_encode(['status' => 'error', 'message' => 'Missing equip_id']);
+        echo json_encode(['status' => 'error', 'message' => __('api.msg.missing_equip_id')]);
         exit;
     }
     if ($entity === 'tooling' && $tooling_id <= 0) {
-        echo json_encode(['status' => 'error', 'message' => 'Missing tooling_id']);
+        echo json_encode(['status' => 'error', 'message' => __('api.msg.missing_tooling_id')]);
         exit;
     }
 
     $file = $_FILES['doc_file'];
     if ($file['error'] !== UPLOAD_ERR_OK) {
-        echo json_encode(['status' => 'error', 'message' => 'File upload error code: ' . $file['error']]);
+        echo json_encode(['status' => 'error', 'message' => __('api.msg.upload_error_code', ['code' => $file['error']])]);
         exit;
     }
     if ($file['size'] > 20 * 1024 * 1024) {
-        echo json_encode(['status' => 'error', 'message' => 'File too large (max 20MB)']);
+        echo json_encode(['status' => 'error', 'message' => __('api.msg.file_too_large_max_20mb')]);
         exit;
     }
 
@@ -95,7 +91,7 @@ try {
     $file_info = pathinfo($file['name']);
     $ext = strtolower($file_info['extension'] ?? '');
     if (!in_array($ext, $allowed_exts, true)) {
-        echo json_encode(['status' => 'error', 'message' => 'Invalid file type. Allowed: ' . implode(', ', $allowed_exts)]);
+        echo json_encode(['status' => 'error', 'message' => __('api.msg.upload_bad_type', ['allowed' => implode(', ', $allowed_exts)])]);
         exit;
     }
 
@@ -107,7 +103,7 @@ try {
         $stmt->execute([$equip_id]);
         $equipment = $stmt->fetch(PDO::FETCH_ASSOC);
         if (!$equipment) {
-            echo json_encode(['status' => 'error', 'message' => 'Equipment not found']);
+            echo json_encode(['status' => 'error', 'message' => __('api.msg.equipment_not_found')]);
             exit;
         }
         $folder = !empty($equipment['asset_uuid'])
@@ -123,7 +119,7 @@ try {
         $stmt->execute([$tooling_id]);
         $tooling = $stmt->fetch(PDO::FETCH_ASSOC);
         if (!$tooling) {
-            echo json_encode(['status' => 'error', 'message' => 'Tooling not found']);
+            echo json_encode(['status' => 'error', 'message' => __('api.msg.tooling_not_found')]);
             exit;
         }
         $code = preg_replace('/[^a-zA-Z0-9_\-]/', '_', (string)($tooling['tooling_code'] ?? ''));
@@ -140,7 +136,7 @@ try {
     $abs_dir = $base_doc_dir . '/' . $rel_dir;
     if (!is_dir($abs_dir)) {
         if (!mkdir($abs_dir, 0777, true) && !is_dir($abs_dir)) {
-            echo json_encode(['status' => 'error', 'message' => 'Could not create document folder']);
+            echo json_encode(['status' => 'error', 'message' => __('api.msg.could_not_create_document_folder')]);
             exit;
         }
     }
@@ -151,7 +147,7 @@ try {
     $relative_path = $rel_dir . '/' . $final_filename;
 
     if (!move_uploaded_file($file['tmp_name'], $destination)) {
-        echo json_encode(['status' => 'error', 'message' => 'Failed to move uploaded file']);
+        echo json_encode(['status' => 'error', 'message' => __('api.msg.failed_to_move_uploaded_file')]);
         exit;
     }
 
@@ -165,8 +161,11 @@ try {
             ->execute([$fk_val, $doc_title, $doc_type, $relative_path, $uploadedBy]);
     }
 
-    echo json_encode(['status' => 'success', 'message' => 'Document uploaded and linked successfully!']);
+    require_once __DIR__ . '/../inc/audit.php';
+    wcc_audit_log($entity . '_document.create', $target_table, (string)$pdo->lastInsertId(), null,
+        [$fk_col => $fk_val, 'doc_title' => $doc_title, 'doc_type' => $doc_type, 'file_path' => $relative_path], 'Document uploaded');
+    echo json_encode(['status' => 'success', 'message' => __('api.msg.document_uploaded_and_linked_successfully')]);
 } catch (Exception $e) {
     error_log('[WCC upload_document] ' . $e->getMessage());
-    echo json_encode(['status' => 'error', 'message' => 'Server error.']);
+    echo json_encode(['status' => 'error', 'message' => __('api.msg.server_error')]);
 }

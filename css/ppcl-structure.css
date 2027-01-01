@@ -1,0 +1,47 @@
+/*
+ * PPCL - product structure tree and production lines (_ppcl/structure.php, _ppcl/lines.php; rebuild of 2026-10-13).
+ * On top of css/pcm.css. Colours from the tokens in css/global.css only; logical properties, so the tree hangs
+ * from the right in an RTL page.
+ */
+.ppcl-totals { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 var(--space-5); }
+.ppcl-totals a.pcm-chip { text-decoration: none; }
+
+.ppcl-tree { list-style: none; margin: 0; padding: 0; }
+.ppcl-tree .ppcl-tree { margin-inline-start: 12px; padding-inline-start: 14px; border-inline-start: 1px dashed var(--panel-border); }
+.ppcl-node { margin: 2px 0; }
+
+.ppcl-node > details > summary {
+    cursor: pointer; list-style: none; display: flex; align-items: center; gap: 8px;
+    padding: 6px 8px; border-radius: 8px;
+}
+.ppcl-node > details > summary::-webkit-details-marker { display: none; }
+.ppcl-node > details > summary::before { content: '▸'; color: var(--text-muted); flex: 0 0 1em; text-align: center; }   /* a different glyph when open - no rotation, RTL-safe */
+.ppcl-node > details[open] > summary::before { content: '▾'; }
+.ppcl-node > details > summary:hover, .ppcl-node > details > summary:focus-visible { background: var(--btn-hover-bg); }
+.ppcl-node > details > summary:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+
+.ppcl-leaf { padding: 6px 8px; padding-inline-start: calc(8px + 1em + 8px); border-radius: 8px; }
+
+.ppcl-node-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
+.ppcl-node-icon { flex: none; }
+.ppcl-node-name { font-weight: 600; color: var(--text-primary); overflow-wrap: anywhere; }
+.ppcl-node-type { font-size: 0.75em; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.ppcl-node.is-configuration .ppcl-node-name { font-weight: 500; }
+
+.ppcl-node-body { display: flex; flex-direction: column; gap: 6px; padding-block: 2px 8px; padding-inline-start: calc(8px + 1em + 8px); }
+.ppcl-leaf .ppcl-node-body { padding-inline-start: 0; padding-block-start: 6px; }
+.ppcl-node-body:not(:has(.ppcl-node-desc, .ppcl-node-kept, .pcm-row-actions > *)) { display: none; }   /* a view-only reader of a bare node */
+.ppcl-node-desc { margin: 0; color: var(--text-secondary); font-size: 0.9em; white-space: pre-line; overflow-wrap: anywhere; }
+.ppcl-node-kept { margin: 0; color: var(--warning); font-size: 0.85em; }
+
+.ppcl-node.is-focus > details > summary, .ppcl-node.is-focus > .ppcl-leaf { background: var(--btn-hover-bg); box-shadow: inset 3px 0 0 var(--text-accent); }
+[dir="rtl"] .ppcl-node.is-focus > details > summary, [dir="rtl"] .ppcl-node.is-focus > .ppcl-leaf { box-shadow: inset -3px 0 0 var(--text-accent); }
+.ppcl-node mark { background: var(--warning-bg); color: inherit; border-radius: 3px; padding: 0 2px; }
+
+.ppcl-line-configs { margin: 4px 0 8px; padding-inline-start: 20px; }
+.ppcl-line-kept { font-size: 0.85em; }
+
+@media (max-width: 768px) {
+    .ppcl-tree .ppcl-tree { margin-inline-start: 6px; padding-inline-start: 8px; }
+    .ppcl-node-body, .ppcl-leaf { padding-inline-start: 8px; }
+}

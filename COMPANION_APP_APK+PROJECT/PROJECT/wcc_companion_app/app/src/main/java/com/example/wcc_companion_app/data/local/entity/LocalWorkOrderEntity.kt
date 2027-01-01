@@ -19,6 +19,11 @@ data class LocalWorkOrderEntity(
     val startedAt: String?,
     val partsList: String?,
     val checklistData: String?,
+    val estimatedHours: Double? = null,
+    val priority: String? = null,
+    val dueDate: String? = null,
+    val labourTotal: Double? = null,
+    val labourMinutes: Int? = null,
     /** CLEAN | DIRTY | SYNCING | CONFLICT */
     val syncState: String = "CLEAN",
     /** Server status when last CLEAN pull applied — conflict base. */
@@ -26,6 +31,10 @@ data class LocalWorkOrderEntity(
     val conflictMessage: String? = null,
     val updatedLocallyAt: Long = System.currentTimeMillis(),
     val lastServerAt: Long? = null,
+    /** v11 (CA-107): read before START WORK, also without a connection. */
+    val safetyNote: String? = null,
+    /** v11 (CA-108): the order that includes this one's work. */
+    val coveredByWoId: Int? = null,
 ) {
     fun toDto(): WorkOrderDto = WorkOrderDto(
         wo_id = woId,
@@ -41,6 +50,15 @@ data class LocalWorkOrderEntity(
         started_at = startedAt,
         parts_list = partsList,
         checklist_data = checklistData,
+        estimated_hours = estimatedHours,
+        priority = priority,
+        due_date = dueDate,
+        labour_total = labourTotal,
+        labour_minutes = labourMinutes,
+        sync_state = syncState,
+        conflict_message = conflictMessage,
+        safety_note = safetyNote,
+        covered_by_wo_id = coveredByWoId,
     )
 
     companion object {
@@ -62,9 +80,17 @@ data class LocalWorkOrderEntity(
             startedAt = dto.started_at,
             partsList = dto.parts_list,
             checklistData = dto.checklist_data,
+            estimatedHours = dto.estimated_hours,
+            priority = dto.priority,
+            dueDate = dto.due_date,
+            labourTotal = dto.labour_total,
+            labourMinutes = dto.labour_minutes,
             syncState = syncState,
             baseServerStatus = dto.status,
+            conflictMessage = null,
             lastServerAt = lastServerAt,
+            safetyNote = dto.safety_note,
+            coveredByWoId = dto.covered_by_wo_id,
         )
     }
 }

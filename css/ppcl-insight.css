@@ -1,0 +1,111 @@
+/* Process Parameters (PPCL) - insight: the Coverage Board (_ppcl/coverage.php), Analytics (_ppcl/analytics.php)
+   and the landing's "today" strip. Built on css/pcm.css and the CMMS tokens; logical properties only, so an RTL
+   page mirrors. A coverage state is never colour alone: every cell carries a glyph, a title and an aria-label. */
+
+/* the categorical series colours (a validated 8-hue order, stepped per theme; series 9-10 reuse 1-2 with a
+   diamond marker). The default theme is the dark one. */
+.ppcl-ins {
+    --ppcl-s1: #3987e5; --ppcl-s2: #d95926; --ppcl-s3: #199e70; --ppcl-s4: #c98500;
+    --ppcl-s5: #d55181; --ppcl-s6: #008300; --ppcl-s7: #9085e9; --ppcl-s8: #e66767;
+}
+html.light-theme .ppcl-ins {
+    --ppcl-s1: #2a78d6; --ppcl-s2: #eb6834; --ppcl-s3: #1baf7a; --ppcl-s4: #eda100;
+    --ppcl-s5: #e87ba4; --ppcl-s6: #008300; --ppcl-s7: #4a3aa7; --ppcl-s8: #e34948;
+}
+
+/* ------------------------------------------------------------------ filters */
+.ppcl-ins-filters label { display: inline-flex; align-items: center; gap: 6px; color: var(--text-secondary); font-size: 0.9em; }
+.ppcl-ins-filters input[type="month"], .ppcl-an-grid input, .ppcl-an-grid select {
+    padding: 7px 10px; border-radius: 8px; background: var(--input-bg); border: 1px solid var(--input-border);
+    color: var(--text-primary); font: inherit;
+}
+
+/* ------------------------------------------------------------------ coverage */
+.ppcl-cov-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); margin-bottom: var(--space-3); }
+.ppcl-cov-head h2 { margin: 0; }
+.ppcl-cov-months { display: flex; flex-wrap: wrap; gap: 6px; }
+.ppcl-cov-stats { list-style: none; display: flex; flex-wrap: wrap; gap: 6px 20px; margin: 0 0 var(--space-4); padding: 0; color: var(--text-secondary); font-size: 0.92em; }
+.ppcl-cov-stats b { color: var(--text-primary); font-size: 1.15em; }
+.ppcl-cov-stats li.is-bad b { color: var(--danger); }
+.ppcl-cov-empty { padding: var(--space-5) 0; }
+
+/* the wide board scrolls inside its own box - the page never does */
+.ppcl-cov-scroll { overflow: auto; max-height: 72vh; max-width: 100%; border: 1px solid var(--panel-border); border-radius: var(--radius-lg, 12px); }
+.ppcl-cov-scroll:focus-visible { outline: 2px solid var(--focus-ring, var(--text-accent)); outline-offset: 2px; }
+.ppcl-cov { border-collapse: separate; border-spacing: 0; font-size: 0.86em; }
+.ppcl-cov th, .ppcl-cov td { border-bottom: 1px solid var(--panel-border); padding: 3px 2px; text-align: center; }
+.ppcl-cov thead th { position: sticky; top: 0; z-index: 2; background: var(--pcm-sticky-bg); vertical-align: bottom; }
+.ppcl-cov .ppcl-cov-rowh {
+    position: sticky; inset-inline-start: 0; z-index: 1; background: var(--pcm-sticky-bg); text-align: start;
+    min-width: 200px; max-width: 280px; padding: 6px 10px; border-inline-end: 1px solid var(--panel-border);
+}
+.ppcl-cov thead .ppcl-cov-rowh { z-index: 3; color: var(--text-secondary); font-weight: 600; }
+.ppcl-cov tbody .ppcl-cov-rowh strong { display: block; color: var(--text-primary); overflow-wrap: anywhere; }
+.ppcl-cov tbody .ppcl-cov-rowh small { display: block; color: var(--text-muted); overflow-wrap: anywhere; }
+.ppcl-cov .ppcl-cov-must { margin-block-start: 4px; font-size: 0.75em; cursor: help; }
+.ppcl-cov-day { min-width: 30px; font-weight: 600; color: var(--text-secondary); }
+.ppcl-cov-day span, .ppcl-cov-day small { display: block; line-height: 1.2; }
+.ppcl-cov-day small { font-weight: 400; color: var(--text-muted); font-size: 0.85em; }
+.ppcl-cov .is-weekend { background-image: linear-gradient(var(--btn-hover-bg), var(--btn-hover-bg)); }
+.ppcl-cov thead .ppcl-cov-day.is-today { color: var(--text-accent); box-shadow: inset 0 -3px 0 var(--text-accent); }
+.ppcl-cov td.is-today { box-shadow: inset 1px 0 0 var(--text-accent), inset -1px 0 0 var(--text-accent); }
+.ppcl-cov tr.is-quiet .ppcl-cov-rowh strong { color: var(--text-muted); }
+
+/* one cell: a 24px square with a glyph; a link when it has records */
+.ppcl-cov-cell {
+    position: relative; display: inline-flex; align-items: center; justify-content: center;
+    width: 24px; height: 24px; border-radius: 6px; border: 1px solid transparent;
+    font-weight: 700; font-size: 0.95em; line-height: 1; text-decoration: none; color: var(--text-muted);
+}
+a.ppcl-cov-cell:hover, a.ppcl-cov-cell:focus-visible { outline: 2px solid var(--text-accent); outline-offset: 1px; }
+.ppcl-cov-cell.is-ok { background: var(--success-bg); border-color: var(--success-border); color: var(--success); }
+.ppcl-cov-cell.is-fail1 { background: var(--warning-bg); border-color: var(--warning-border); color: var(--warning); }
+.ppcl-cov-cell.is-fail2 { background: var(--danger-bg); border-color: var(--danger); color: var(--danger); letter-spacing: -1px; }
+.ppcl-cov-cell.is-none { border-color: var(--panel-border); }
+.ppcl-cov-cell.is-missed { border: 2px dashed var(--danger); color: var(--danger); }
+.ppcl-cov-cell.is-future { border: 1px dotted var(--panel-border); opacity: 0.6; }
+.ppcl-cov-cell sup { position: absolute; top: -5px; inset-inline-end: -4px; font-size: 0.8em; color: var(--danger); }
+
+.ppcl-cov-legend { list-style: none; display: flex; flex-wrap: wrap; gap: 8px 18px; margin: var(--space-4) 0 0; padding: 0; color: var(--text-secondary); font-size: 0.88em; }
+.ppcl-cov-legend li { display: inline-flex; align-items: center; gap: 6px; }
+
+/* ------------------------------------------------------------------ analytics */
+.ppcl-an-form h2 { margin: 0 0 var(--space-4); font-size: 1.1em; color: var(--text-primary); }
+.ppcl-an-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: var(--space-3) var(--space-5); }
+.ppcl-an-grid label { display: flex; flex-direction: column; gap: 4px; font-size: 0.88em; color: var(--text-secondary); min-width: 0; }
+.ppcl-an-grid select, .ppcl-an-grid input { width: 100%; min-width: 0; }
+.ppcl-an-grid select:disabled { opacity: 0.6; }
+.ppcl-an-params { border: 0; padding: 0; margin: var(--space-5) 0 0; min-width: 0; }
+.ppcl-an-params legend { font-weight: 600; color: var(--text-primary); display: flex; align-items: center; gap: 10px; padding: 0; margin-bottom: 6px; }
+.ppcl-an-params > p { font-size: 0.88em; margin-bottom: var(--space-3); }
+.ppcl-an-plist {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 2px 14px;
+    max-height: 280px; overflow: auto; padding: 8px; border: 1px solid var(--panel-border); border-radius: 8px;
+}
+.ppcl-an-param { display: flex; align-items: flex-start; gap: 8px; padding: 6px 4px; border-radius: 6px; cursor: pointer; color: var(--text-primary); min-width: 0; }
+.ppcl-an-param:hover { background: var(--btn-hover-bg); }
+.ppcl-an-param input { margin-block-start: 3px; flex: 0 0 auto; }
+.ppcl-an-param input:disabled + span, .ppcl-an-param input:disabled ~ span { opacity: 0.55; }
+.ppcl-an-param > span { min-width: 0; overflow-wrap: anywhere; }
+.ppcl-an-param small { display: block; color: var(--text-muted); font-size: 0.82em; }
+.ppcl-an-param .ppcl-sw { margin-block-start: 5px; }
+.ppcl-an-actions { margin: var(--space-4) 0 0; }
+
+.ppcl-an-chart { position: relative; height: 340px; margin-bottom: var(--space-3); }
+.ppcl-an-note { font-size: 0.86em; margin-bottom: var(--space-4); }
+.ppcl-an-values tr.is-fail td { background: var(--danger-bg); }
+.ppcl-an-rec { font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; font-weight: 700; white-space: nowrap; color: var(--text-accent); }
+
+/* a series swatch: the series colour beside its (text-coloured) name; series 9 and 10 are diamonds */
+.ppcl-sw { display: inline-block; flex: 0 0 auto; width: 10px; height: 10px; border-radius: 50%; vertical-align: middle; background: var(--ppcl-s1); }
+.ppcl-sw.is-diamond { border-radius: 1px; transform: rotate(45deg); }
+.ppcl-sw.s2 { background: var(--ppcl-s2); } .ppcl-sw.s3 { background: var(--ppcl-s3); } .ppcl-sw.s4 { background: var(--ppcl-s4); }
+.ppcl-sw.s5 { background: var(--ppcl-s5); } .ppcl-sw.s6 { background: var(--ppcl-s6); } .ppcl-sw.s7 { background: var(--ppcl-s7); }
+.ppcl-sw.s8 { background: var(--ppcl-s8); }
+
+@media (max-width: 768px) {
+    .ppcl-cov .ppcl-cov-rowh { min-width: 120px; max-width: 150px; padding: 4px 6px; font-size: 0.92em; }
+    .ppcl-an-chart { height: 260px; }
+    .ppcl-an-grid { grid-template-columns: 1fr; }
+    .ppcl-an-plist { grid-template-columns: 1fr; }
+}

@@ -1,7 +1,11 @@
 <?php
+
+
+require_once __DIR__ . '/../inc/i18n.php';   /* __() / __e() below - loaded here, not assumed */
+require_once __DIR__ . '/../inc/csp.php';   /* WCC_CN - the nonce this file's markup carries */
 include __DIR__ . '/../auth.php';
 require_once __DIR__ . '/../rbac.php';
-require_perm('manage_equipment');
+require_perm('approve_purchase_orders');   /* OP-99 B (David 2026-11-04): budgets go with cost sign-off */
 require_once __DIR__ . '/../inc/demo_mode.php';
 wcc_demo_guard_destructive_get();   // public demo: block ?delete_*=… handlers before they run
 
@@ -22,6 +26,13 @@ try {
 
     // Handle form submissions
     if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+        /* One check covering every POST branch on this page, rather than one per branch -
+           the pattern my_profile.php already uses, and the one a future branch cannot
+           forget. Departments hold the budget that purchase-order receipts consume, so an
+           allocate / revoke / relocate forged through an administrator's browser moves
+           real money. There was no token check here at all until 2026-09-11, and neither
+           form carried a token either; both halves are fixed. */
+        wcc_csrf_require();
         $action = $_POST['action'] ?? '';
         
         if ($action === 'add_dept') {
@@ -38,9 +49,9 @@ try {
             }
         } 
         elseif ($action === 'modify_budget') {
-            $dept_id = (int)$_POST['dept_id'];
-            $mod_action = $_POST['mod_action']; // Allocate, Revoke, Relocate
-            $amount = (float)$_POST['amount'];
+            $dept_id = (int)($_POST['dept_id'] ?? 0);
+            $mod_action = $_POST['mod_action'] ?? ''; // Allocate, Revoke, Relocate
+            $amount = (float)($_POST['amount'] ?? 0);
             $notes = $_POST['notes'] ?? '';
 
             // Never allow a negative amount, and never let a Revoke/Relocate drive
@@ -65,7 +76,7 @@ try {
                 $pdo->prepare("INSERT INTO department_budget_logs (dept_id, action_type, amount, notes, changed_by) VALUES (?, 'Revoke', ?, ?, ?)")->execute([$dept_id, $amount, $notes, $_SESSION['user_id']]);
             }
             elseif ($mod_action === 'Relocate') {
-                $target_dept_id = (int)$_POST['target_dept_id'];
+                $target_dept_id = (int)($_POST['target_dept_id'] ?? 0);
                 if ($target_dept_id && $target_dept_id !== $dept_id) {
                     // Deduct from source
                     $pdo->prepare("UPDATE departments SET budget_allocated = budget_allocated - ? WHERE dept_id = ?")->execute([$amount, $dept_id]);
@@ -96,7 +107,7 @@ try {
 
     // Fetch POs linked to departments to act as expenditures
     $po_stmt = $pdo->query("
-        SELECT p.po_id as log_id, p.dept_id, 'PO Expenditure' as action_type, p.total_amount as amount, 
+        SELECT p.po_id as log_id, p.dept_id, 'PO Expenditure' as action_type, COALESCE(p.total_plant, p.total_amount) as amount, /* OP-47: budgets are plant-currency amounts, an order stored before 0067 without one shows its old total */
                CONCAT('PO #', p.po_number, ' - ', v.vendor_name, ' (Status: ', p.status, ')') as notes, 
                p.created_at, u.username, d.dept_name
         FROM purchase_orders p
@@ -109,7 +120,7 @@ try {
 
     $all_transactions = array_merge($all_logs, $all_pos);
     usort($all_transactions, function($a, $b) {
-        return strtotime($b['created_at']) <=> strtotime($a['created_at']);
+        return strtotime((string)$b['created_at']) <=> strtotime((string)$a['created_at']);
     });
 
     $logs_by_dept = [];
@@ -117,13 +128,13 @@ try {
         $logs_by_dept[$log['dept_id']][] = $log;
     }
 
-} catch (PDOException $e) { die("DB Error: " . $e->getMessage()); }
+} catch (PDOException $e) { wcc_user_error(__('error.load.page'), 'DB Error: ' . $e->getMessage()); /* was die() echoing the raw PDO message. Audit 2026-09-06 */ }
 ?>
 <?php
-$page_title = __('dept.vault_title');
+$page_title = __('admin.tile.departments');
 require_once __DIR__ . '/../inc/head.php';
 ?>
-    <style>
+    <style nonce="<?= WCC_CN ?>">
         .vault-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
         .dept-card {
             background: rgba(255,255,255,0.05);
@@ -139,8 +150,8 @@ require_once __DIR__ . '/../inc/head.php';
         .stat-val { font-size: 1.1em; color: var(--text-primary); font-family: monospace; margin-top: 5px; font-weight: bold; }
         .actions-flex { display: flex; gap: 10px; margin-top: 15px; }
     </style>
-    <script>
-        const logsData = <?= json_encode($logs_by_dept) ?>;
+    <script nonce="<?= WCC_CN ?>">
+        const logsData = <?= json_encode($logs_by_dept, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
 
         function toggleLedger(deptId, deptName) {
             const container = document.getElementById('ledgerContainer');
@@ -155,13 +166,13 @@ require_once __DIR__ . '/../inc/head.php';
             
             container.style.display = 'block';
             container.dataset.deptId = deptId;
-            title.innerText = 'Budget Ledger: ' + deptName;
+            title.innerText = t('mgmt.setup_vault_departments.budget_ledger_for', { name: deptName });
             
             tbody.innerHTML = '';
             
             const logs = logsData[deptId] || [];
             if(logs.length === 0) {
-                tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;">No transactions found.</td></tr>';
+                tbody.innerHTML = '<tr><td colspan="5" data-cn="<?= WCC_CN ?>" data-css="text-align:center;">' + escapeHtml(<?= __js('mgmt.setup_vault_departments.no_transactions_found') ?>) + '</td></tr>';
                 container.scrollIntoView({ behavior: 'smooth', block: 'start' });
                 return;
             }
@@ -171,11 +182,11 @@ require_once __DIR__ . '/../inc/head.php';
                 let sign = (log.action_type.includes('Allocate') || log.action_type === 'Relocate (In)') ? '+' : '-';
 
                 let row = `<tr>
-                    <td>${log.created_at}</td>
-                    <td><span style="color:${color}; font-weight:bold;">${log.action_type}</span></td>
-                    <td style="font-family:monospace; color:${color};">${sign}$${parseFloat(log.amount).toLocaleString(undefined, {minimumFractionDigits: 2})}</td>
-                    <td>${log.username || 'System'}</td>
-                    <td style="font-size:0.9em; color:var(--text-secondary);">${log.notes || ''}</td>
+                    <td>${escapeHtml(log.created_at)}</td>
+                    <td><span data-cn="<?= WCC_CN ?>" data-css="color:${color}; font-weight:bold;">${escapeHtml(log.action_type)}</span></td>
+                    <td data-cn="<?= WCC_CN ?>" data-css="font-family:monospace; color:${color};">${sign}$${parseFloat(log.amount).toLocaleString(undefined, {minimumFractionDigits: 2})}</td>
+                    <td>${escapeHtml(log.username || <?= __js('mgmt.setup_vault_departments.system_user') ?>)}</td>
+                    <td data-cn="<?= WCC_CN ?>" data-css="font-size:0.9em; color:var(--text-secondary);">${escapeHtml(log.notes || '')}</td>
                 </tr>`;
                 tbody.innerHTML += row;
             });
@@ -185,12 +196,12 @@ require_once __DIR__ . '/../inc/head.php';
         
         function openTransactionModal(deptId, deptName) {
             document.getElementById('mod_dept_id').value = deptId;
-            document.getElementById('modTitle').innerText = 'Budget Transaction: ' + deptName;
+            document.getElementById('modTitle').innerText = t('mgmt.setup_vault_departments.budget_transaction_for', { name: deptName });
             document.getElementById('modModal').style.display = 'block';
         }
         
         function openHistoryModal(deptId, deptName) {
-            document.getElementById('histTitle').innerText = 'Transaction History: ' + deptName;
+            document.getElementById('histTitle').innerText = t('mgmt.setup_vault_departments.transaction_history_for', { name: deptName });
             let tbody = document.getElementById('histTableBody');
             tbody.innerHTML = '';
             
@@ -198,16 +209,16 @@ require_once __DIR__ . '/../inc/head.php';
                 logsData[deptId].forEach(log => {
                     let color = log.action_type.includes('Allocate') || log.action_type.includes('In') ? '#22c55e' : (log.action_type.includes('Revoke') || log.action_type.includes('Out') ? '#ef4444' : '#eab308');
                     let row = `<tr>
-                        <td>${log.created_at}</td>
-                        <td><span style="color:${color}; font-weight:bold;">${log.action_type}</span></td>
-                        <td style="font-family:monospace;">$${parseFloat(log.amount).toLocaleString(undefined, {minimumFractionDigits: 2})}</td>
-                        <td>${log.username || 'System'}</td>
-                        <td style="font-size:0.9em; color:var(--text-secondary);">${log.notes || ''}</td>
+                        <td>${escapeHtml(log.created_at)}</td>
+                        <td><span data-cn="<?= WCC_CN ?>" data-css="color:${color}; font-weight:bold;">${escapeHtml(log.action_type)}</span></td>
+                        <td data-cn="<?= WCC_CN ?>" data-css="font-family:monospace;">$${parseFloat(log.amount).toLocaleString(undefined, {minimumFractionDigits: 2})}</td>
+                        <td>${escapeHtml(log.username || <?= __js('mgmt.setup_vault_departments.system_user') ?>)}</td>
+                        <td data-cn="<?= WCC_CN ?>" data-css="font-size:0.9em; color:var(--text-secondary);">${escapeHtml(log.notes || '')}</td>
                     </tr>`;
                     tbody.innerHTML += row;
                 });
             } else {
-                tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;">No transaction history found for this vault.</td></tr>';
+                tbody.innerHTML = '<tr><td colspan="5" data-cn="<?= WCC_CN ?>" data-css="text-align:center;">' + escapeHtml(<?= __js('mgmt.setup_vault_departments.no_history_for_vault') ?>) + '</td></tr>';
             }
             
             document.getElementById('histModal').style.display = 'block';
@@ -220,14 +231,14 @@ require_once __DIR__ . '/../inc/head.php';
     </script>
 <?php include __DIR__ . '/../nav.php'; ?>
     <?php require_once __DIR__ . '/../rbac.php'; ?>
-    <div class="dashboard-container">
+    <main class="dashboard-container">
         <div class="page-header">
-            <h2>🏬 <?= __e('dept.vault_title') ?></h2>
-            <div style="display:flex; gap:15px;">
-                <?php if (can('manage_settings')): ?>
-                <a href="/_mgmt/admin_panel.php" class="nav-btn" style="white-space:nowrap;">← Return to Admin Panel</a>
+            <h2>🏬 <?= __e('admin.tile.departments') ?></h2>
+            <div data-cn="<?= WCC_CN ?>" data-css="display:flex; gap:15px;">
+                <?php if (wcc_admin_panel_opens()): ?>
+                <a href="/_mgmt/admin_panel.php" class="nav-btn" data-cn="<?= WCC_CN ?>" data-css="white-space:nowrap;">← <?= __e('settings.return_admin') ?></a>
                 <?php endif; ?>
-                <button class="pill-btn pill-success" style="white-space:nowrap;" onclick="document.getElementById('addModal').style.display='block'">+ Add Budget Vault</button>
+                <button class="pill-btn pill-success" data-cn="<?= WCC_CN ?>" data-css="white-space:nowrap;" data-on-click="document.getElementById('addModal').style.display='block'">+ <?= __e('mgmt.setup_vault_departments.add_budget_vault') ?></button>
             </div>
         </div>
 
@@ -240,48 +251,48 @@ require_once __DIR__ . '/../inc/head.php';
             ?>
             <div class="dept-card">
                 <div class="dept-header">
-                    <h3 class="dept-title" style="cursor:pointer;" title="Click to view Ledger" onclick="toggleLedger(<?= $d['dept_id'] ?>, '<?= addslashes(htmlspecialchars($d['dept_name'])) ?>')">
-                        <?= htmlspecialchars($d['dept_name']) ?> <span style="font-size:0.7em; color:var(--text-secondary); font-weight:normal;">(View Ledger)</span>
+                    <h3 class="dept-title" data-cn="<?= WCC_CN ?>" data-css="cursor:pointer;" title="<?= __e('mgmt.setup_vault_departments.click_to_view_ledger') ?>" data-on-click="toggleLedger(<?= $d['dept_id'] ?>, <?= wcc_jsa($d['dept_name']) ?>)">
+                        <?= htmlspecialchars((string)$d['dept_name']) ?> <span data-cn="<?= WCC_CN ?>" data-css="font-size:0.7em; color:var(--text-secondary); font-weight:normal;"><?= __e('mgmt.setup_vault_departments.view_ledger') ?></span>
                     </h3>
-                    <a href="#" onclick="openWccConfirm('Delete this Budget Vault? (Historical Purchase Orders will be preserved but unlinked from this vault)', '?delete_id=<?= $d['dept_id'] ?>&csrf=<?= wcc_csrf_token() ?>'); return false;" style="color:#ef4444; font-size:0.9em; text-decoration:none;">✖ Delete</a>
+                    <a href="#" data-cn="<?= WCC_CN ?>" data-on-click="openWccConfirm(<?= __jsa('mgmt.setup_vault_departments.confirm_delete_vault') ?>, '?delete_id=<?= htmlspecialchars((string)($d['dept_id']), ENT_QUOTES, 'UTF-8') ?>&csrf=<?= wcc_csrf_token() ?>'); return false;" data-css="color:#ef4444; font-size:0.9em; text-decoration:none;">✖ <?= __e('common.delete') ?></a>
                 </div>
                 <div class="stat-grid">
                     <div class="stat-box">
-                        <div class="stat-label">Allocated Budget</div>
+                        <div class="stat-label"><?= __e('mgmt.setup_vault_departments.allocated_budget') ?></div>
                         <div class="stat-val">$<?= number_format($alloc, 2) ?></div>
                     </div>
                     <div class="stat-box">
-                        <div class="stat-label">Consumed Budget</div>
-                        <div class="stat-val" style="color:#ef4444;">$<?= number_format($cons, 2) ?></div>
+                        <div class="stat-label"><?= __e('mgmt.setup_vault_departments.consumed_budget') ?></div>
+                        <div class="stat-val" data-cn="<?= WCC_CN ?>" data-css="color:#ef4444;">$<?= number_format($cons, 2) ?></div>
                     </div>
                     <div class="stat-box">
-                        <div class="stat-label">Remaining</div>
-                        <div class="stat-val" style="color:<?= $rem_color ?>;">$<?= number_format($rem, 2) ?></div>
+                        <div class="stat-label"><?= __e('mgmt.setup_vault_departments.remaining') ?></div>
+                        <div class="stat-val" data-cn="<?= WCC_CN ?>" data-css="color:<?= htmlspecialchars((string)($rem_color), ENT_QUOTES, 'UTF-8') ?>;">$<?= number_format($rem, 2) ?></div>
                     </div>
                 </div>
                 <div class="actions-flex">
-                    <button class="pill-btn pill-success" style="flex:1;" onclick="openTransactionModal(<?= $d['dept_id'] ?>, '<?= addslashes(htmlspecialchars($d['dept_name'])) ?>')">Modify Budget</button>
-                    <button class="pill-btn pill-info" style="flex:1;" onclick="openHistoryModal(<?= $d['dept_id'] ?>, '<?= addslashes(htmlspecialchars($d['dept_name'])) ?>')">Transaction History</button>
+                    <button class="pill-btn pill-success" data-cn="<?= WCC_CN ?>" data-css="flex:1;" data-on-click="openTransactionModal(<?= $d['dept_id'] ?>, <?= wcc_jsa($d['dept_name']) ?>)"><?= __e('mgmt.setup_vault_departments.modify_budget') ?></button>
+                    <button class="pill-btn pill-info" data-cn="<?= WCC_CN ?>" data-css="flex:1;" data-on-click="openHistoryModal(<?= $d['dept_id'] ?>, <?= wcc_jsa($d['dept_name']) ?>)"><?= __e('dept.history') ?></button>
                 </div>
             </div>
             <?php endforeach; ?>
         </div>
 
         <!-- Inline Ledger Container -->
-        <div id="ledgerContainer" class="dept-card" style="display:none; margin-top:30px; border: 1px solid var(--panel-border);">
-            <div class="dept-header" style="border-bottom: 1px solid rgba(255,255,255,0.1); padding-bottom: 15px; display:flex; justify-content:space-between; align-items:center;">
-                <h3 class="dept-title" id="ledgerTitle" style="color:var(--text-primary);">Budget Ledger</h3>
-                <span style="cursor:pointer; color:var(--text-secondary); font-size:1.5em; line-height:1;" onclick="document.getElementById('ledgerContainer').style.display='none'">&times;</span>
+        <div id="ledgerContainer" class="dept-card" data-cn="<?= WCC_CN ?>" data-css="display:none; margin-top:30px; border: 1px solid var(--panel-border);">
+            <div class="dept-header" data-cn="<?= WCC_CN ?>" data-css="border-bottom: 1px solid rgba(255,255,255,0.1); padding-bottom: 15px; display:flex; justify-content:space-between; align-items:center;">
+                <h3 class="dept-title" id="ledgerTitle" data-cn="<?= WCC_CN ?>" data-css="color:var(--text-primary);"><?= __e('mgmt.setup_vault_departments.budget_ledger') ?></h3>
+                <span data-cn="<?= WCC_CN ?>" data-css="cursor:pointer; color:var(--text-secondary); font-size:1.5em; line-height:1;" data-on-click="document.getElementById('ledgerContainer').style.display='none'">&times;</span>
             </div>
-            <div style="max-height: 500px; overflow-y:auto; margin-top:20px;">
-                <table class="data-table" style="width:100%;">
+            <div data-cn="<?= WCC_CN ?>" data-css="max-height: 500px; overflow-y:auto; margin-top:20px;">
+                <table class="data-table" data-cn="<?= WCC_CN ?>" data-css="width:100%;">
                     <thead>
                         <tr>
-                            <th style="text-align:left; padding:8px;">Date & Time</th>
-                            <th style="text-align:left; padding:8px;">Transaction Type</th>
-                            <th style="text-align:left; padding:8px;">Amount</th>
-                            <th style="text-align:left; padding:8px;">User</th>
-                            <th style="text-align:left; padding:8px;">Notes</th>
+                            <th data-cn="<?= WCC_CN ?>" data-css="text-align:left; padding:8px;"><?= __e('mgmt.setup_vault_departments.date_time') ?></th>
+                            <th data-cn="<?= WCC_CN ?>" data-css="text-align:left; padding:8px;"><?= __e('mgmt.setup_vault_departments.transaction_type_col') ?></th>
+                            <th data-cn="<?= WCC_CN ?>" data-css="text-align:left; padding:8px;"><?= __e('mgmt.setup_vault_departments.amount_2') ?></th>
+                            <th data-cn="<?= WCC_CN ?>" data-css="text-align:left; padding:8px;"><?= __e('mgmt.setup_vault_departments.user') ?></th>
+                            <th data-cn="<?= WCC_CN ?>" data-css="text-align:left; padding:8px;"><?= __e('mgmt.setup_vault_departments.notes') ?></th>
                         </tr>
                     </thead>
                     <tbody id="ledgerTableBody">
@@ -289,75 +300,77 @@ require_once __DIR__ . '/../inc/head.php';
                 </table>
             </div>
         </div>
-    </div>
+    </main>
 
     <!-- Add Dept Modal -->
     <div id="addModal" class="modal">
-        <div class="modal-content" style="max-width:500px;">
-            <span class="close" onclick="document.getElementById('addModal').style.display='none'">&times;</span>
+        <div class="modal-content" data-cn="<?= WCC_CN ?>" data-css="max-width:500px;">
+            <span class="close" data-cn="<?= WCC_CN ?>" data-on-click="document.getElementById('addModal').style.display='none'">&times;</span>
             <h2><?= __e('dept.create_vault') ?></h2>
             <form method="POST">
                 <input type="hidden" name="action" value="add_dept">
-                <label>Vault Name *</label>
+                <input type="hidden" name="csrf" value="<?= htmlspecialchars(wcc_csrf_token(), ENT_QUOTES, 'UTF-8') ?>">
+                <label><?= __e('mgmt.setup_vault_departments.vault_name') ?></label>
                 <input type="text" name="dept_name" required>
-                <label>Initial Budget Allocation ($)</label>
+                <label><?= __e('mgmt.setup_vault_departments.initial_budget_allocation') ?></label>
                 <input type="number" step="0.01" name="initial_budget" value="0.00">
-                <button type="submit" class="pill-btn pill-success pill-block" style="margin-top:20px;">💾 Save Budget Vault</button>
+                <button type="submit" class="pill-btn pill-success pill-block" data-cn="<?= WCC_CN ?>" data-css="margin-top:20px;">💾 <?= __e('mgmt.setup_vault_departments.save_budget_vault') ?></button>
             </form>
         </div>
     </div>
 
     <!-- Modify Budget Modal -->
     <div id="modModal" class="modal">
-        <div class="modal-content" style="max-width:500px;">
-            <span class="close" onclick="document.getElementById('modModal').style.display='none'">&times;</span>
+        <div class="modal-content" data-cn="<?= WCC_CN ?>" data-css="max-width:500px;">
+            <span class="close" data-cn="<?= WCC_CN ?>" data-on-click="document.getElementById('modModal').style.display='none'">&times;</span>
             <h2 id="modTitle"><?= __e('dept.transaction') ?></h2>
             <form method="POST">
                 <input type="hidden" name="action" value="modify_budget">
+                <input type="hidden" name="csrf" value="<?= htmlspecialchars(wcc_csrf_token(), ENT_QUOTES, 'UTF-8') ?>">
                 <input type="hidden" name="dept_id" id="mod_dept_id">
                 
-                <label>Transaction Type *</label>
-                <select name="mod_action" id="mod_action" required onchange="toggleTargetDept()">
-                    <option value="Allocate">Allocate (Add Funds)</option>
-                    <option value="Revoke">Revoke (Remove Funds)</option>
-                    <option value="Relocate">Relocate (Transfer to another Dept)</option>
+                <label><?= __e('mgmt.setup_vault_departments.transaction_type') ?></label>
+                <select name="mod_action" id="mod_action" required data-cn="<?= WCC_CN ?>" data-on-change="toggleTargetDept()">
+                    <option value="Allocate"><?= __e('mgmt.setup_vault_departments.allocate_add_funds') ?></option>
+                    <option value="Revoke"><?= __e('mgmt.setup_vault_departments.revoke_remove_funds') ?></option>
+                    <option value="Relocate"><?= __e('mgmt.setup_vault_departments.relocate_transfer_to_another_dept') ?></option>
                 </select>
 
-                <div id="target_dept_container" style="display:none;">
-                    <label>Transfer To *</label>
+                <div id="target_dept_container" data-cn="<?= WCC_CN ?>" data-css="display:none;">
+                    <label><?= __e('mgmt.setup_vault_departments.transfer_to') ?></label>
                     <select name="target_dept_id">
-                        <option value="">-- Select Target Department --</option>
+                        <option value=""><?= __e('mgmt.setup_vault_departments.select_target_department') ?></option>
                         <?php foreach($departments as $d): ?>
-                            <option value="<?= $d['dept_id'] ?>"><?= htmlspecialchars($d['dept_name']) ?></option>
+                            <option value="<?= htmlspecialchars((string)($d['dept_id']), ENT_QUOTES, 'UTF-8') ?>"><?= htmlspecialchars((string)$d['dept_name']) ?></option>
                         <?php endforeach; ?>
                     </select>
                 </div>
 
-                <label>Amount ($) *</label>
+                <label><?= __e('mgmt.setup_vault_departments.amount') ?></label>
                 <input type="number" step="0.01" name="amount" required min="0.01">
 
-                <label>Transaction Notes</label>
-                <textarea name="notes" rows="3" placeholder="Reason for modification..."></textarea>
+                <label><?= __e('mgmt.setup_vault_departments.transaction_notes') ?></label>
+                <textarea name="notes" rows="3" placeholder="<?= __e('mgmt.setup_vault_departments.reason_for_modification') ?>"></textarea>
 
-                <button type="submit" class="pill-btn pill-success pill-block" style="margin-top:20px;">Execute Transaction</button>
+                <button type="submit" class="pill-btn pill-success pill-block" data-cn="<?= WCC_CN ?>" data-css="margin-top:20px;"><?= __e('mgmt.setup_vault_departments.execute_transaction') ?></button>
             </form>
         </div>
     </div>
 
     <!-- History Modal -->
     <div id="histModal" class="modal">
-        <div class="modal-content" style="max-width:800px;">
-            <span class="close" onclick="document.getElementById('histModal').style.display='none'">&times;</span>
+        <div class="modal-content" data-cn="<?= WCC_CN ?>" data-css="max-width:800px;">
+            <span class="close" data-cn="<?= WCC_CN ?>" data-on-click="document.getElementById('histModal').style.display='none'">&times;</span>
             <h2 id="histTitle"><?= __e('dept.history') ?></h2>
-            <div style="max-height: 400px; overflow-y:auto; margin-top:20px;">
+            <div data-cn="<?= WCC_CN ?>" data-css="max-height: 400px; overflow-y:auto; margin-top:20px;">
                 <table class="data-table">
                     <thead>
                         <tr>
-                            <th>Date & Time</th>
-                            <th>Action</th>
-                            <th>Amount</th>
-                            <th>User</th>
-                            <th>Notes</th>
+                            <th><?= __e('mgmt.setup_vault_departments.date_time') ?></th>
+                            <th><?= __e('mgmt.setup_vault_departments.action') ?></th>
+                            <th><?= __e('mgmt.setup_vault_departments.amount_2') ?></th>
+                            <th><?= __e('mgmt.setup_vault_departments.user') ?></th>
+                            <th><?= __e('mgmt.setup_vault_departments.notes') ?></th>
                         </tr>
                     </thead>
                     <tbody id="histTableBody">

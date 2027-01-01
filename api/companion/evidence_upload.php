@@ -1,208 +1,175 @@
 <?php
 /**
- * Companion App — offline photo evidence upload (multipart).
+ * Companion App — photo evidence upload (multipart).
  *
  * POST multipart:
  *   parent_type = TICKET | WO
  *   parent_id   = ticket_id or wo_id
  *   caption     = optional
- *   file        = image binary
+ *   file        = image binary (JPEG / PNG / WebP / GIF, at most 12 MB)
  *
- * 1) Stores file under uploads/companion_evidence/{type}/{id}/
- * 2) Inserts a DB row:
- *      TICKET → ticket_attachments (existing web table)
- *      WO     → wo_attachments (companion table)
+ * Stores the file under uploads/companion_evidence/{type}/{id}/ and records it in ticket_attachments or
+ * wo_attachments. Answers the url to fetch it back: /api/companion/evidence_file.php?type=...&id=...
  *
- * Does not modify web pages.
+ * OP-81 (David, 2026-10-21: "lock as the web proposed"). This endpoint loaded the API guard and never called it, so
+ * any signed-in session - even one still owing its picture passcode or a password change - could upload; it had no
+ * CSRF check; it ran CREATE / ALTER TABLE on every request; it sent the database's error text back; its audit call
+ * went to a function that does not exist; and the stored photos could be fetched by anyone who knew the address.
+ * Now: the guard (session gate included, a paired device's token accepted) and the permission of the parent -
+ * view_tickets for a ticket, as a comment needs, manage_work_orders for a work order; the JSON CSRF check (a header-
+ * authenticated app is exempt, as everywhere); the tables come from the schema; a plain error; an audit row; and the
+ * photo folder is closed over HTTP - evidence_file.php serves a photo to whoever may see its ticket or work order.
  */
-require_once __DIR__ . '/../../inc/session.php';
 header('Content-Type: application/json');
-
-if (!isset($_SESSION['user_id'])) {
-    echo json_encode(['status' => 'error', 'message' => 'Unauthorized']);
-    exit;
-}
-
 require_once __DIR__ . '/../../inc/db.php';
 require_once __DIR__ . '/../../inc/api_guard.php';
-$pdo = get_wcc_db_connection();
+require_once __DIR__ . '/../../inc/csrf.php';
+require_once __DIR__ . '/../../inc/audit.php';
+require_once __DIR__ . '/../../inc/client_actions.php';   /* X-09: a queued photo is stored once, with when it was taken */
 
 if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
+    http_response_code(405);
+    header('Allow: POST');
     echo json_encode(['status' => 'error', 'message' => 'Method not allowed']);
     exit;
 }
+api_guard_login();
+wcc_csrf_require_json(is_string($_POST['csrf'] ?? null) ? $_POST['csrf'] : null);
+$pdo = get_wcc_db_connection();
 
 $parent_type = strtoupper(trim((string)($_POST['parent_type'] ?? '')));
 $parent_id = trim((string)($_POST['parent_id'] ?? ''));
-$caption = trim((string)($_POST['caption'] ?? ''));
+$caption = mb_substr(trim((string)($_POST['caption'] ?? '')), 0, 500);
 $user_id = (int)($_SESSION['user_id'] ?? 0);
 
-if ($parent_type === '' || $parent_id === '') {
-    echo json_encode(['status' => 'error', 'message' => 'parent_type and parent_id required']);
+$fail = static function (int $code, string $message): never {
+    http_response_code($code);
+    echo json_encode(['status' => 'error', 'message' => $message]);
     exit;
+};
+if ($parent_type === '' || $parent_id === '') {
+    $fail(422, 'parent_type and parent_id required');
 }
 if (!in_array($parent_type, ['TICKET', 'WO'], true)) {
-    echo json_encode(['status' => 'error', 'message' => 'parent_type must be TICKET or WO']);
-    exit;
+    $fail(422, 'parent_type must be TICKET or WO');
 }
-if (!isset($_FILES['file']) || !is_uploaded_file($_FILES['file']['tmp_name'])) {
-    echo json_encode(['status' => 'error', 'message' => 'file required']);
-    exit;
-}
+/* the permission of the thing the photo belongs to */
+api_guard_perm($parent_type === 'TICKET' ? 'view_tickets' : 'manage_work_orders');
 
+if (!isset($_FILES['file']) || !is_uploaded_file($_FILES['file']['tmp_name'])) {
+    $fail(422, 'file required');
+}
 $f = $_FILES['file'];
 if (($f['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
-    echo json_encode(['status' => 'error', 'message' => 'Upload error code ' . ($f['error'] ?? -1)]);
-    exit;
+    $fail(422, 'Upload error code ' . (int)($f['error'] ?? -1));
 }
-
-$maxBytes = 12 * 1024 * 1024; // 12 MB
-if (($f['size'] ?? 0) > $maxBytes) {
-    echo json_encode(['status' => 'error', 'message' => 'File too large (max 12MB)']);
-    exit;
+if (($f['size'] ?? 0) > 12 * 1024 * 1024) {
+    $fail(413, 'File too large (max 12MB)');
 }
-
 $finfo = new finfo(FILEINFO_MIME_TYPE);
-$mime = $finfo->file($f['tmp_name']) ?: ($f['type'] ?? 'application/octet-stream');
-$allowed = [
-    'image/jpeg' => 'jpg',
-    'image/png'  => 'png',
-    'image/webp' => 'webp',
-    'image/gif'  => 'gif',
-];
+$mime = $finfo->file($f['tmp_name']) ?: '';
+$allowed = ['image/jpeg' => 'jpg', 'image/png' => 'png', 'image/webp' => 'webp', 'image/gif' => 'gif'];
 if (!isset($allowed[$mime])) {
-    echo json_encode(['status' => 'error', 'message' => 'Only JPEG/PNG/WebP/GIF allowed']);
-    exit;
+    $fail(415, 'Only JPEG/PNG/WebP/GIF allowed');
 }
 $ext = $allowed[$mime];
 
-// Ensure WO attachments table exists (tickets already have ticket_attachments).
-try {
-    $pdo->exec(
-        "CREATE TABLE IF NOT EXISTS wo_attachments (
-            id INT(11) NOT NULL AUTO_INCREMENT,
-            wo_id INT(11) NOT NULL,
-            file_name VARCHAR(255) NOT NULL,
-            file_path VARCHAR(255) NOT NULL,
-            caption VARCHAR(500) DEFAULT NULL,
-            uploaded_by INT(11) DEFAULT NULL,
-            uploaded_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            PRIMARY KEY (id),
-            KEY wo_id (wo_id)
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci"
-    );
-} catch (Throwable $e) {
-    // Non-fatal — insert may still work if table already exists
+/* the parent must exist before anything is written */
+if ($parent_type === 'TICKET') {
+    $chk = $pdo->prepare("SELECT status, CONCAT(report_date, ' ', IFNULL(report_time, '00:00:00')) AS reported FROM active_tickets WHERE ticket_id = ? LIMIT 1");
+    $chk->execute([$parent_id]);
+    $parent = $chk->fetch(PDO::FETCH_ASSOC);
+    if (!$parent) {
+        $fail(404, 'Ticket not found for attachment');
+    }
+} else {
+    if (!ctype_digit($parent_id) || (int)$parent_id <= 0) {
+        $fail(422, 'Invalid wo_id');
+    }
+    $chk = $pdo->prepare('SELECT status, NULL AS reported FROM work_orders WHERE wo_id = ? LIMIT 1');
+    $chk->execute([(int)$parent_id]);
+    $parent = $chk->fetch(PDO::FETCH_ASSOC);
+    if (!$parent) {
+        $fail(404, 'Work order not found for attachment');
+    }
 }
 
-// Optional caption column on ticket_attachments (ignore if already there / no privilege)
-try {
-    $cols = $pdo->query("SHOW COLUMNS FROM ticket_attachments LIKE 'caption'")->fetch();
-    if (!$cols) {
-        $pdo->exec("ALTER TABLE ticket_attachments ADD COLUMN caption VARCHAR(500) DEFAULT NULL AFTER file_path");
-    }
-} catch (Throwable $e) { /* ignore */ }
+/* X-09: a photo the phone queued is taken once - a resend gets the first answer back and stores nothing again (a
+   random file name used to store every resend as a new photo). It keeps when it was taken, and a photo arriving after
+   the ticket or work order was closed, completed or voided is kept and marked, never refused (David 2026-10-22). */
+$ca = wcc_client_action_start($pdo, 'photo', $user_id, $parent['reported'] !== null ? (string)$parent['reported'] : null);
+$afterState = wcc_client_action_after_state((string)$parent['status']);
 
 $safeParent = preg_replace('/[^A-Za-z0-9._-]/', '_', $parent_id);
+/* The character class above keeps dots, so "." and ".." survive it and would climb out of
+   the per-entity folder. Found 2026-09-12 by taint analysis (Psalm). A segment must be a
+   NAME, so anything that is not one is replaced rather than sanitised in place. */
+if (!preg_match('/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/', (string)$safeParent)
+    || str_contains((string)$safeParent, '..')) {
+    $safeParent = 'unfiled';
+}
 $relDir = 'uploads/companion_evidence/' . strtolower($parent_type) . '/' . $safeParent;
 $root = realpath(__DIR__ . '/../../');
 if ($root === false) {
-    echo json_encode(['status' => 'error', 'message' => 'Server path error']);
-    exit;
+    $fail(500, 'The photo could not be stored.');
 }
 $absDir = $root . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $relDir);
-if (!is_dir($absDir)) {
-    if (!mkdir($absDir, 0775, true) && !is_dir($absDir)) {
-        echo json_encode(['status' => 'error', 'message' => 'Could not create upload directory']);
-        exit;
-    }
+$evidenceBase = $root . DIRECTORY_SEPARATOR . 'uploads' . DIRECTORY_SEPARATOR . 'companion_evidence';
+/* the folder serves nothing before anything is written into it (2026-10-29): on a new site it did not exist, and the
+   mkdir below made it without the deny-all .htaccess this box has by hand - every phone photo would have been served
+   straight from the web root */
+require_once $root . '/inc/private_dir.php';
+if (!wcc_private_dir_ready($evidenceBase, 'Companion photos: NOTHING here is served - /api/companion/evidence_file.php reads them for whoever may see the ticket or work order.')) {
+    error_log('[WCC evidence_upload] uploads/companion_evidence could not be made safe: nothing stored');
+    $fail(500, 'The photo could not be stored.');
+}
+if (!is_dir($absDir) && !mkdir($absDir, 0775, true) && !is_dir($absDir)) {
+    error_log('[WCC evidence_upload] could not create ' . $absDir);
+    $fail(500, 'The photo could not be stored.');
+}
+/* Containment, checked on the RESOLVED path rather than on the string that built it. */
+$realDir  = realpath($absDir);
+$realBase = realpath($evidenceBase);
+if ($realDir === false || $realBase === false
+    || ($realDir !== $realBase && !str_starts_with($realDir, $realBase . DIRECTORY_SEPARATOR))) {
+    $fail(500, 'The photo could not be stored.');
 }
 
 $basename = date('Ymd_His') . '_' . bin2hex(random_bytes(4)) . '.' . $ext;
 $absPath = $absDir . DIRECTORY_SEPARATOR . $basename;
 if (!move_uploaded_file($f['tmp_name'], $absPath)) {
-    echo json_encode(['status' => 'error', 'message' => 'Failed to store file']);
-    exit;
+    error_log('[WCC evidence_upload] move_uploaded_file failed for ' . $absPath);
+    $fail(500, 'The photo could not be stored.');
 }
-
-if ($caption !== '') {
-    @file_put_contents($absPath . '.txt', $caption);
-}
-
-$urlPath = '/' . $relDir . '/' . $basename;
-$dbId = null;
+$storedPath = '/' . $relDir . '/' . $basename;   /* where it lies; never served directly (OP-81) */
 
 try {
     if ($parent_type === 'TICKET') {
-        // Validate ticket exists (FK on ticket_attachments)
-        $chk = $pdo->prepare('SELECT ticket_id FROM active_tickets WHERE ticket_id = ? LIMIT 1');
-        $chk->execute([$parent_id]);
-        if (!$chk->fetch()) {
-            @unlink($absPath);
-            echo json_encode(['status' => 'error', 'message' => 'Ticket not found for attachment']);
-            exit;
-        }
-        try {
-            $ins = $pdo->prepare(
-                'INSERT INTO ticket_attachments (ticket_id, file_name, file_path, caption, uploaded_by)
-                 VALUES (?, ?, ?, ?, ?)'
-            );
-            $ins->execute([$parent_id, $basename, $urlPath, $caption !== '' ? $caption : null, $user_id ?: null]);
-        } catch (Throwable $e) {
-            // Fallback if caption column missing
-            $ins = $pdo->prepare(
-                'INSERT INTO ticket_attachments (ticket_id, file_name, file_path, uploaded_by)
-                 VALUES (?, ?, ?, ?)'
-            );
-            $ins->execute([$parent_id, $basename, $urlPath, $user_id ?: null]);
-        }
-        $dbId = (int)$pdo->lastInsertId();
+        $pdo->prepare('INSERT INTO ticket_attachments (ticket_id, file_name, file_path, caption, uploaded_by, made_at, client_action_id, after_state) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+            ->execute([$parent_id, $basename, $storedPath, $caption !== '' ? $caption : null, $user_id ?: null, $ca['made_at'] ?? null, $ca['id'] ?? null, $afterState]);
     } else {
-        $woId = (int)$parent_id;
-        if ($woId <= 0) {
-            @unlink($absPath);
-            echo json_encode(['status' => 'error', 'message' => 'Invalid wo_id']);
-            exit;
-        }
-        $chk = $pdo->prepare('SELECT wo_id FROM work_orders WHERE wo_id = ? LIMIT 1');
-        $chk->execute([$woId]);
-        if (!$chk->fetch()) {
-            @unlink($absPath);
-            echo json_encode(['status' => 'error', 'message' => 'Work order not found for attachment']);
-            exit;
-        }
-        $ins = $pdo->prepare(
-            'INSERT INTO wo_attachments (wo_id, file_name, file_path, caption, uploaded_by)
-             VALUES (?, ?, ?, ?, ?)'
-        );
-        $ins->execute([$woId, $basename, $urlPath, $caption !== '' ? $caption : null, $user_id ?: null]);
-        $dbId = (int)$pdo->lastInsertId();
+        $pdo->prepare('INSERT INTO wo_attachments (wo_id, file_name, file_path, caption, uploaded_by, made_at, client_action_id, after_state) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+            ->execute([(string)(int)$parent_id, $basename, $storedPath, $caption !== '' ? $caption : null, $user_id ?: null, $ca['made_at'] ?? null, $ca['id'] ?? null, $afterState]);
     }
+    $dbId = (int)$pdo->lastInsertId();
 } catch (Throwable $e) {
     @unlink($absPath);
-    echo json_encode([
-        'status' => 'error',
-        'message' => 'DB insert failed: ' . $e->getMessage(),
-    ]);
-    exit;
+    error_log('[WCC evidence_upload] insert failed: ' . $e->getMessage());
+    $fail(500, 'The photo could not be stored.');
 }
 
-if (function_exists('audit_log')) {
-    try {
-        audit_log('companion_evidence_upload', [
-            'parent_type' => $parent_type,
-            'parent_id' => $parent_id,
-            'path' => $urlPath,
-            'db_id' => $dbId,
-            'user_id' => $user_id,
-        ]);
-    } catch (Throwable $e) { /* ignore */ }
-}
+$table = $parent_type === 'TICKET' ? 'ticket_attachments' : 'wo_attachments';
+wcc_client_action_link($pdo, $ca, $parent_type === 'TICKET' ? 'ticket' : 'work_order', $parent_id, $afterState);
+wcc_audit_log('evidence.upload', $table, (string)$dbId, null,
+    ['parent_type' => $parent_type, 'parent_id' => $parent_id, 'file' => $basename, 'caption' => $caption !== '' ? $caption : null],
+    'Companion app photo');
 
+$url = '/api/companion/evidence_file.php?type=' . strtolower($parent_type) . '&id=' . $dbId;
 echo json_encode([
-    'status' => 'success',
+    'status'  => 'success',
     'message' => 'Evidence stored',
-    'url' => $urlPath,
-    'path' => $urlPath,
-    'db_id' => $dbId,
+    'url'     => $url,
+    'path'    => $url,
+    'db_id'   => $dbId,
+    'after_state' => $afterState,   /* X-09: 'closed' / 'voided' / 'completed' when it came after; null otherwise */
 ]);
