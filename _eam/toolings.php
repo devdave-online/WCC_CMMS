@@ -15,7 +15,9 @@ require_perm('view_toolings');
 
 require_once __DIR__ . '/../inc/db.php';
 require_once __DIR__ . '/../inc/pagination.php';
+require_once __DIR__ . '/../inc/currency.php';   /* amounts are in the plant's currency */
 $pdo = get_wcc_db_connection();
+$plant_currency = wcc_plant_currency($pdo);
 
 /* OB1.5.0 (P1): was fetch-everything. The bom_count subquery runs once per returned
    row, so limiting the page also bounds that work. */
@@ -317,7 +319,7 @@ require_once __DIR__ . '/../inc/head.php';
                                 <h4><?= __e('eam.toolings.metrology_notes') ?></h4>
                                 <div class="data-pair"><strong><?= __e('eam.setup_vault_toolings.last_cal') ?>:</strong> <span><?= htmlspecialchars(!empty($i['last_calibration']) ? $i['last_calibration'] : __('common.na')) ?></span></div>
                                 <div class="data-pair"><strong><?= __e('eam.setup_vault_toolings.cal_due') ?>:</strong> <span class="cal-pill <?= htmlspecialchars((string)($calPill), ENT_QUOTES, 'UTF-8') ?> <?= htmlspecialchars((string)($calClass), ENT_QUOTES, 'UTF-8') ?>"><?= htmlspecialchars($calLabel) ?></span></div>
-                                <div class="data-pair"><strong><?= __e('eam.setup_vault_toolings.purchase') ?>:</strong> <span><?= htmlspecialchars(!empty($i['purchase_date']) ? $i['purchase_date'] : __('common.na')) ?><?= isset($i['cost']) && $i['cost'] !== null && $i['cost'] !== '' ? ' · $' . number_format((float)$i['cost'], 2) : '' ?></span></div>
+                                <div class="data-pair"><strong><?= __e('eam.setup_vault_toolings.purchase') ?>:</strong> <span><?= htmlspecialchars(!empty($i['purchase_date']) ? $i['purchase_date'] : __('common.na')) ?><?= isset($i['cost']) && $i['cost'] !== null && $i['cost'] !== '' ? htmlspecialchars(' · ' . wcc_fx_money((float)$i['cost'], $plant_currency)) : '' ?></span></div>
                                 <div class="data-pair"><strong><?= __e('eam.setup_vault_toolings.notes') ?>:</strong> <span data-cn="<?= WCC_CN ?>" data-css="font-family:inherit;"><?= htmlspecialchars(!empty($i['notes']) ? $i['notes'] : __('common.na')) ?></span></div>
                             </div>
 

@@ -16,19 +16,12 @@ require_perm('pcm.people.view');
 require_once __DIR__ . '/../inc/db.php';
 require_once __DIR__ . '/../inc/pcm.php';
 require_once __DIR__ . '/../inc/pcm_skills.php';
+require_once __DIR__ . '/../inc/schedule_lib.php';
 
 $pdo = get_wcc_db_connection();
 $day = isset($_GET['day']) && preg_match('/^\d{4}-\d{2}-\d{2}$/', (string)$_GET['day']) ? (string)$_GET['day'] : date('Y-m-d');
 
-/* the shifts planned for that day. The master schedule marks a working day as shift_type 'work' (PTO is
-   'pto') and tells shifts apart by their hours, so a shift here is its window: "06:00–14:00". */
-$shifts = [];
-$st = $pdo->prepare("SELECT shift_start, shift_end, user_id FROM user_schedules WHERE shift_date = ? AND shift_type = 'work'");
-$st->execute([$day]);
-foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $r) {
-    $shifts[substr((string)$r['shift_start'], 0, 5) . '–' . substr((string)$r['shift_end'], 0, 5)][] = (int)$r['user_id'];
-}
-ksort($shifts);
+$shifts = wcc_schedule_shifts_on($pdo, $day);
 
 $views = $shifts === [] ? ['' => pcm_coverage($pdo)] : array_map(static fn($ids) => pcm_coverage($pdo, $ids), $shifts);
 $options = pcm_context_options($pdo);

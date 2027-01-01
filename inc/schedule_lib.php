@@ -2,7 +2,7 @@
 
 require_once __DIR__ . '/i18n.php';   /* __() / __e() below - loaded here, not assumed */
 /**
- * Shared master-schedule catalog: types, colors, holidays.
+ * Shared master-schedule catalog: types, colors, holidays, and who works on a day (wcc_schedule_shifts_on, wcc_schedule_is_work).
  */
 
 function wcc_schedule_default_colors(): array
@@ -68,6 +68,32 @@ function wcc_schedule_normalize_type(string $type): string
     $type = strtolower(trim($type));
     $known = wcc_schedule_known_types();
     return in_array($type, $known, true) ? $type : 'work';
+}
+
+/** The types that mean somebody works that day: Shift 1, Shift 2, Central and custom hours. The rest is time away or a free day. */
+const WCC_SCHEDULE_WORK_TYPES = ['work_day', 'work_night', 'work_central', 'work'];
+
+function wcc_schedule_is_work(string $type): bool
+{
+    return in_array(wcc_schedule_normalize_type($type), WCC_SCHEDULE_WORK_TYPES, true);
+}
+
+/**
+ * Who works on a day, by shift. A shift is told apart by its hours, so its name here is its window: "06:00–14:00".
+ * @return array<string, list<int>> window => user ids, earliest first
+ */
+function wcc_schedule_shifts_on(PDO $pdo, string $day): array
+{
+    $shifts = [];
+    $st = $pdo->prepare('SELECT shift_start, shift_end, shift_type, user_id FROM user_schedules WHERE shift_date = ? ORDER BY user_id');
+    $st->execute([$day]);
+    foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $r) {
+        if (!wcc_schedule_is_work((string)$r['shift_type'])) { continue; }
+        $usual = wcc_schedule_default_times((string)$r['shift_type']) ?? ['', ''];   /* an old row may hold no hours */
+        $shifts[substr((string)($r['shift_start'] ?? $usual[0]), 0, 5) . '–' . substr((string)($r['shift_end'] ?? $usual[1]), 0, 5)][] = (int)$r['user_id'];
+    }
+    ksort($shifts);
+    return $shifts;
 }
 
 function wcc_schedule_allows_custom_times(string $type): bool

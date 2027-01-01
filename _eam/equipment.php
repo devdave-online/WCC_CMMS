@@ -12,7 +12,9 @@ require_perm('view_equipment');
 require_once __DIR__ . '/../inc/db.php';
 require_once __DIR__ . '/../inc/pagination.php';
 require_once __DIR__ . '/../inc/equipment_export.php';   /* OP-108: the list's search columns and filter texts */
+require_once __DIR__ . '/../inc/currency.php';   /* amounts are in the plant's currency */
 $pdo = get_wcc_db_connection();
+$plant_currency = wcc_plant_currency($pdo);
 
 /* OP-67 (David, 2026-10-21): a machine's PM schedules and its interval on record are shown on its record, and holders of
    the PM permission - manage_pm since 2026-10-22 (OP-67: its own key, Admin + Engineer; it was manage_equipment) - add
@@ -908,7 +910,7 @@ require_once __DIR__ . '/../inc/head.php';
                                 <h4><?= __e('eam.equipment.lifecycle_finance') ?></h4>
                                 <div class="data-pair"><strong><?= __e('eam.vault_equipment.asset_purchase_id_po') ?>:</strong> <span><?= htmlspecialchars(!empty($i['asset_purchase_id']) ? $i['asset_purchase_id'] : __('common.na')) ?></span></div>
                                 <div class="data-pair"><strong><?= __e('eam.vault_equipment.legacy_code') ?>:</strong> <span><?= htmlspecialchars(!empty($i['legacy_code']) ? $i['legacy_code'] : __('common.na')) ?></span></div>
-                                <div class="data-pair"><strong><?= __e('eam.vault_equipment.purchase_order_value_short') ?>:</strong> <span>$<?= htmlspecialchars(!empty($i['po_value']) ? number_format((float)$i['po_value'], 2) : '0.00') ?></span></div>
+                                <div class="data-pair"><strong><?= __e('eam.vault_equipment.purchase_order_value_short') ?>:</strong> <span><?= htmlspecialchars(wcc_fx_money((float)($i['po_value'] ?? 0), $plant_currency)) ?></span></div>
                                 <div class="data-pair"><strong><?= __e('eam.vault_equipment.lifecycle_horizon') ?>:</strong> <span><?= __e('eam.vault_equipment.n_years', ['n' => !empty($i['lifecycle_years']) ? $i['lifecycle_years'] : '10']) ?></span></div>
                                 <?php
                                 $tech_details = json_decode($i['technical_details'] ?? '{}', true);

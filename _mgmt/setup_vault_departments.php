@@ -12,7 +12,9 @@ wcc_demo_guard_destructive_get();   // public demo: block ?delete_*=… handlers
 // Enterprise centralized DB connection (Phase 1 fix)
 require_once __DIR__ . '/../inc/db.php';
 require_once __DIR__ . '/../inc/csrf.php';
+require_once __DIR__ . '/../inc/currency.php';   /* amounts are in the plant's currency */
 $pdo = get_wcc_db_connection();
+$plant_currency = wcc_plant_currency($pdo);
 
 try {
     // Handle Delete Department
@@ -184,7 +186,7 @@ require_once __DIR__ . '/../inc/head.php';
                 let row = `<tr>
                     <td>${escapeHtml(log.created_at)}</td>
                     <td><span data-cn="<?= WCC_CN ?>" data-css="color:${color}; font-weight:bold;">${escapeHtml(log.action_type)}</span></td>
-                    <td data-cn="<?= WCC_CN ?>" data-css="font-family:monospace; color:${color};">${sign}$${parseFloat(log.amount).toLocaleString(undefined, {minimumFractionDigits: 2})}</td>
+                    <td data-cn="<?= WCC_CN ?>" data-css="font-family:monospace; color:${color};">${sign}${budgetMoney(log.amount)}</td>
                     <td>${escapeHtml(log.username || <?= __js('mgmt.setup_vault_departments.system_user') ?>)}</td>
                     <td data-cn="<?= WCC_CN ?>" data-css="font-size:0.9em; color:var(--text-secondary);">${escapeHtml(log.notes || '')}</td>
                 </tr>`;
@@ -194,6 +196,10 @@ require_once __DIR__ . '/../inc/head.php';
             container.scrollIntoView({ behavior: 'smooth', block: 'start' });
         }
         
+        /* an amount with the plant's currency, as wcc_fx_money() writes it */
+        const budgetCurrency = <?= json_encode($plant_currency, JSON_HEX_TAG) ?>;
+        const budgetMoney = (v) => escapeHtml((parseFloat(v) || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' ' + budgetCurrency);
+
         function openTransactionModal(deptId, deptName) {
             document.getElementById('mod_dept_id').value = deptId;
             document.getElementById('modTitle').innerText = t('mgmt.setup_vault_departments.budget_transaction_for', { name: deptName });
@@ -211,7 +217,7 @@ require_once __DIR__ . '/../inc/head.php';
                     let row = `<tr>
                         <td>${escapeHtml(log.created_at)}</td>
                         <td><span data-cn="<?= WCC_CN ?>" data-css="color:${color}; font-weight:bold;">${escapeHtml(log.action_type)}</span></td>
-                        <td data-cn="<?= WCC_CN ?>" data-css="font-family:monospace;">$${parseFloat(log.amount).toLocaleString(undefined, {minimumFractionDigits: 2})}</td>
+                        <td data-cn="<?= WCC_CN ?>" data-css="font-family:monospace;">${budgetMoney(log.amount)}</td>
                         <td>${escapeHtml(log.username || <?= __js('mgmt.setup_vault_departments.system_user') ?>)}</td>
                         <td data-cn="<?= WCC_CN ?>" data-css="font-size:0.9em; color:var(--text-secondary);">${escapeHtml(log.notes || '')}</td>
                     </tr>`;
@@ -259,15 +265,15 @@ require_once __DIR__ . '/../inc/head.php';
                 <div class="stat-grid">
                     <div class="stat-box">
                         <div class="stat-label"><?= __e('mgmt.setup_vault_departments.allocated_budget') ?></div>
-                        <div class="stat-val">$<?= number_format($alloc, 2) ?></div>
+                        <div class="stat-val"><?= htmlspecialchars(wcc_fx_money((float)$alloc, $plant_currency)) ?></div>
                     </div>
                     <div class="stat-box">
                         <div class="stat-label"><?= __e('mgmt.setup_vault_departments.consumed_budget') ?></div>
-                        <div class="stat-val" data-cn="<?= WCC_CN ?>" data-css="color:#ef4444;">$<?= number_format($cons, 2) ?></div>
+                        <div class="stat-val" data-cn="<?= WCC_CN ?>" data-css="color:#ef4444;"><?= htmlspecialchars(wcc_fx_money((float)$cons, $plant_currency)) ?></div>
                     </div>
                     <div class="stat-box">
                         <div class="stat-label"><?= __e('mgmt.setup_vault_departments.remaining') ?></div>
-                        <div class="stat-val" data-cn="<?= WCC_CN ?>" data-css="color:<?= htmlspecialchars((string)($rem_color), ENT_QUOTES, 'UTF-8') ?>;">$<?= number_format($rem, 2) ?></div>
+                        <div class="stat-val" data-cn="<?= WCC_CN ?>" data-css="color:<?= htmlspecialchars((string)($rem_color), ENT_QUOTES, 'UTF-8') ?>;"><?= htmlspecialchars(wcc_fx_money((float)$rem, $plant_currency)) ?></div>
                     </div>
                 </div>
                 <div class="actions-flex">
@@ -312,7 +318,7 @@ require_once __DIR__ . '/../inc/head.php';
                 <input type="hidden" name="csrf" value="<?= htmlspecialchars(wcc_csrf_token(), ENT_QUOTES, 'UTF-8') ?>">
                 <label><?= __e('mgmt.setup_vault_departments.vault_name') ?></label>
                 <input type="text" name="dept_name" required>
-                <label><?= __e('mgmt.setup_vault_departments.initial_budget_allocation') ?></label>
+                <label><?= __e('mgmt.setup_vault_departments.initial_budget_allocation', ['currency' => $plant_currency]) ?></label>
                 <input type="number" step="0.01" name="initial_budget" value="0.00">
                 <button type="submit" class="pill-btn pill-success pill-block" data-cn="<?= WCC_CN ?>" data-css="margin-top:20px;">💾 <?= __e('mgmt.setup_vault_departments.save_budget_vault') ?></button>
             </form>
@@ -346,7 +352,7 @@ require_once __DIR__ . '/../inc/head.php';
                     </select>
                 </div>
 
-                <label><?= __e('mgmt.setup_vault_departments.amount') ?></label>
+                <label><?= __e('mgmt.setup_vault_departments.amount', ['currency' => $plant_currency]) ?></label>
                 <input type="number" step="0.01" name="amount" required min="0.01">
 
                 <label><?= __e('mgmt.setup_vault_departments.transaction_notes') ?></label>

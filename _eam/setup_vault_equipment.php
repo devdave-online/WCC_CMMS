@@ -16,7 +16,9 @@ require_once __DIR__ . '/../inc/vault_saves.php';   /* OP-59: saves that keep wh
 require_once __DIR__ . '/../inc/parts_rules.php';   /* wcc_parts_pickable() */
 require_once __DIR__ . '/label_lib.php';
 require_once __DIR__ . '/../inc/equipment_export.php';   /* OP-108: the list's search columns and filter texts */
+require_once __DIR__ . '/../inc/currency.php';   /* amounts are in the plant's currency */
 $pdo = get_wcc_db_connection();
+$plant_currency = wcc_plant_currency($pdo);
 require_once __DIR__ . '/../inc/pagination.php';
 
 $label_cfg = wcc_label_settings($pdo);
@@ -1679,7 +1681,7 @@ require_once __DIR__ . '/../inc/head.php';
                                     <h4><?= __e('eam.vault_equipment.lifecycle_finance') ?></h4>
                                     <div class="data-pair"><strong><?= __e('eam.vault_equipment.asset_purchase_id_po') ?>:</strong> <span><?= htmlspecialchars(!empty($i['asset_purchase_id']) ? $i['asset_purchase_id'] : __('common.na')) ?></span></div>
                                     <div class="data-pair"><strong><?= __e('eam.vault_equipment.legacy_code') ?>:</strong> <span><?= htmlspecialchars(!empty($i['legacy_code']) ? $i['legacy_code'] : __('common.na')) ?></span></div>
-                                    <div class="data-pair"><strong><?= __e('eam.vault_equipment.purchase_order_value_short') ?>:</strong> <span>$<?= htmlspecialchars(!empty($i['po_value']) ? number_format((float)$i['po_value'], 2) : '0.00') ?></span></div>
+                                    <div class="data-pair"><strong><?= __e('eam.vault_equipment.purchase_order_value_short') ?>:</strong> <span><?= htmlspecialchars(wcc_fx_money((float)($i['po_value'] ?? 0), $plant_currency)) ?></span></div>
                                     <div class="data-pair"><strong><?= __e('eam.vault_equipment.lifecycle_horizon') ?>:</strong> <span><?= __e('eam.vault_equipment.n_years', ['n' => !empty($i['lifecycle_years']) ? $i['lifecycle_years'] : '10']) ?></span></div>
                                     <?php
                                     $fat_display = !empty($tech_details['fat_na']) ? '<span data-cn="' . WCC_CN . '" data-css="text-decoration:line-through; color:var(--text-muted);">' . __e('common.na') . '</span>' : htmlspecialchars(!empty($i['fat_date']) ? $i['fat_date'] : __('common.pending'));
@@ -1829,7 +1831,7 @@ require_once __DIR__ . '/../inc/head.php';
                         <input type="text" name="asset_purchase_id" id="edit_asset_purchase_id" placeholder="<?= __e('eam.vault_equipment.e_g_po_2026_x80') ?>">
                         <label><?= __e('eam.vault_equipment.legacy_code') ?></label>
                         <input type="text" name="legacy_code" id="edit_legacy_code" placeholder="<?= __e('common.example', ['value' => '222000243G']) ?>">
-                        <label><?= __e('eam.vault_equipment.purchase_order_value') ?></label>
+                        <label><?= __e('eam.vault_equipment.purchase_order_value', ['currency' => $plant_currency]) ?></label>
                         <input type="number" step="0.01" name="po_value" id="edit_po_value">
                         <label><?= __e('eam.vault_equipment.lifecycle_horizon_years') ?></label>
                         <input type="number" name="lifecycle_years" id="edit_lifecycle">

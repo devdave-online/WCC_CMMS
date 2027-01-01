@@ -30,7 +30,6 @@ require_once __DIR__ . '/i18n.php';
 require_once __DIR__ . '/audit.php';
 require_once __DIR__ . '/schedule_lib.php';
 
-const WCC_PTO_WORK_TYPES = ['work_day', 'work_night', 'work_central', 'work'];   /* a shift that PTO replaces */
 const WCC_PTO_MAX_RANGE_DAYS = 366;
 const WCC_PTO_NOTE_MAX = 255;
 
@@ -42,7 +41,7 @@ function wcc_pto_date(mixed $v): ?string
 }
 
 /**
- * Which dates of a range count: those with a work shift on the person's schedule (WCC_PTO_WORK_TYPES), each costing one
+ * Which dates of a range count: those with a work shift on the person's schedule (wcc_schedule_is_work), each costing one
  * day or half a day. Each date comes with its cell as it is now, so an approval can put it back.
  * @return array{days:float, dates:list<array{date:string, cost:float, type:string, start:?string, end:?string, notes:string}>}
  */
@@ -54,7 +53,7 @@ function wcc_pto_count(PDO $pdo, int $uid, string $from, string $to, string $par
     $st->execute([$uid, $from, $to]);
     $dates = [];
     foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $r) {
-        if (!in_array(wcc_schedule_normalize_type((string)$r['shift_type']), WCC_PTO_WORK_TYPES, true)) { continue; }
+        if (!wcc_schedule_is_work((string)$r['shift_type'])) { continue; }
         $dates[] = ['date' => (string)$r['shift_date'], 'cost' => $cost, 'type' => (string)$r['shift_type'],
                     'start' => $r['shift_start'], 'end' => $r['shift_end'], 'notes' => (string)($r['notes'] ?? '')];
     }

@@ -21,7 +21,7 @@ Look here before you write a rule: it probably exists. Then read the comment at 
 | `inc/crypto.php` | Cryptographic Helpers Provides symmetric encryption for API keys, allowing them to be securely stored in the database but decrypted for the Admin UI. |
 | `inc/csp.php` | The Content-Security-Policy, and the per-response nonce everything else hangs off. |
 | `inc/csrf.php` | CSRF token helper. |
-| `inc/currency.php` | Multi-currency procurement. |
+| `inc/currency.php` | Multi-currency procurement, and how every amount is written: wcc_fx_money(amount, wcc_plant_currency(pdo)), never a typed "$". |
 | `inc/db.php` | Database connection (single source of truth). |
 | `inc/dbadmin.php` | Data Administration helpers (backup / restore / flush). |
 | `inc/demo_mode.php` | Public demo guard. |
@@ -125,7 +125,7 @@ Look here before you write a rule: it probably exists. Then read the comment at 
 | `inc/quick_resolve.php` | Quick Resolve - configuration, validation and the estimate contract. |
 | `inc/ratelimit.php` | Brute-force throttle. |
 | `inc/reorder.php` | Event-driven auto-reorder. |
-| `inc/schedule_lib.php` | Shared master-schedule catalog: types, colors, holidays. |
+| `inc/schedule_lib.php` | Shared master-schedule catalog: types, colors, holidays, and who works on a day (wcc_schedule_shifts_on, wcc_schedule_is_work). |
 | `inc/self_request.php` | A request this server makes to ITSELF: the REST v1 gateways proxying a legacy endpoint (api/_rest_kit.php) and the PPR/PPCL manuals' live health line. |
 | `inc/session.php` | Hardened session bootstrap. |
 | `inc/session_gate.php` | The checks EVERY request on an existing session must pass - pages, the legacy JSON endpoints and REST v1 alike. |

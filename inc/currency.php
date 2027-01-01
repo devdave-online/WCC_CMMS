@@ -1,6 +1,6 @@
 <?php
 /**
- * WCC CMMS - multi-currency procurement (OP-47, register finding P3-46, migration 0067).
+ * WCC CMMS - multi-currency procurement, and how every amount is written: wcc_fx_money(amount, wcc_plant_currency(pdo)), never a typed "$" (OP-47, P3-46, migration 0067).
  *
  * The owner's decision (2026-10-14): a plant (base) currency, exchange rates managed in the app, a transaction
  * currency per request / order, and an auto-approve policy that is a choice between a limit PER CURRENCY and ONE
