@@ -41,7 +41,8 @@ $sql = "SELECT a.*, e.equip_name
     LEFT JOIN equipment e ON e.equip_id = a.equip_id
     WHERE 1=1";
 if ($scope === 'active') {
-    $sql .= " AND a.status IN ('OPEN','ESCALATED','PENDING')";
+    /* everything still open: the list of names left out the tickets on hold (2027-01-01) */
+    $sql .= " AND a.status NOT IN ('CLOSED','VOIDED')";
 } elseif ($scope === 'closed') {
     $sql .= " AND a.status = 'CLOSED'";
 } elseif ($scope === 'history') {
@@ -94,6 +95,10 @@ if (!$exportRows) {
 $base = 'Tickets_' . $scope . '_' . date('Ymd_His');
 $cols = array_keys($exportRows[0]);
 
+/* People type these texts. One that starts = + - @, a tab or a carriage return would run as a formula in a spreadsheet: it gets a leading
+   apostrophe, except a plain number. Same rule as the other exports (ppcl_csv_cell, ppr_reports_csv_cell). The Excel file types its cells. */
+$cell = static fn(string $v): string => $v !== '' && strpbrk($v[0], "=+-@\t\r") !== false && !preg_match('/^[-+]?\d+(\.\d+)?([eE][-+]?\d+)?$/', $v) ? "'" . $v : $v;
+
 if ($format === 'csv') {
     $fileName = $base . '.csv';
     while (ob_get_level()) ob_end_clean();
@@ -104,7 +109,7 @@ if ($format === 'csv') {
     fputcsv($out, $cols, ',', '"', '');
     foreach ($exportRows as $r) {
         $line = [];
-        foreach ($cols as $c) $line[] = $r[$c] ?? '';
+        foreach ($cols as $c) $line[] = $cell((string)($r[$c] ?? ''));
         fputcsv($out, $line, ',', '"', '');
     }
     fclose($out);

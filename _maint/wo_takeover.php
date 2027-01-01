@@ -7,7 +7,7 @@ require_once __DIR__ . '/../inc/version.php';   /* wcc_asset() */
 include __DIR__ . '/../auth.php';
 require_once __DIR__ . '/../rbac.php';
 /* OP-97 C (David 2026-11-04): a supervisor closes and reassigns orders; until now one could not open an order at all */
-if (!can('supervise_work_orders')) {
+if (!can('supervise_work_orders')) {   /* the same rule as wcc_wo_can_open(), which every link here asks */
     require_perm('manage_work_orders');
 }
 $wo_manages = can('manage_work_orders');
@@ -134,7 +134,13 @@ try {
             if (!in_array($to, $pickable, true)) {
                 $_SESSION['wcc_wo_close_refused'] = __('wo.create.err.bad_assignee');
             } elseif ($to !== (int)($wo['assigned_to'] ?? 0)) {
+                $pdo->beginTransaction();
+                if (wcc_wo_lock_live($pdo, (int)$wo_id) === null) {   /* closed since this page read it: a finished order keeps its holder */
+                    $pdo->rollBack();
+                    die(__('wo.already_closed'));
+                }
                 $pdo->prepare('UPDATE work_orders SET assigned_to = ? WHERE wo_id = ?')->execute([$to, $wo_id]);
+                $pdo->commit();
                 wcc_audit_log('work_order.reassign', 'work_orders', (string)$wo_id, ['assigned_to' => $wo['assigned_to']], ['assigned_to' => $to], 'Reassigned on the work-order screen');
                 require_once __DIR__ . '/../inc/notify_events.php';
                 wcc_notify_event_send($pdo, 'wo.assigned', ['assignee' => [$to]], $wo_actor, 'wo.assigned',
@@ -159,8 +165,17 @@ try {
                 $_SESSION['wcc_wo_close_refused'] = $refusal['message'];
                 header("Location: /_maint/wo_takeover.php?wo_id=" . $wo_id); exit;
             }
+            $pdo->beginTransaction();
+            $live = wcc_wo_lock_live($pdo, (int)$wo_id);
+            if ($live === null || !empty($live['started_at'])) {   /* closed, or started on the phone, since this page read it */
+                $pdo->rollBack();
+                if ($live === null) { die(__('wo.already_closed')); }
+                $_SESSION['wcc_wo_close_refused'] = __('wo.close.err.bad_status');
+                header("Location: /_maint/wo_takeover.php?wo_id=" . $wo_id); exit;
+            }
             $pdo->prepare("UPDATE work_orders SET status = ?, description = CONCAT(IFNULL(description,''), '\n\nTechnician Notes: ', ?) WHERE wo_id = ?")
                 ->execute([$to, $reason, $wo_id]);
+            $pdo->commit();
             wcc_audit_log('work_order.' . strtolower($to), 'work_orders', (string)$wo_id, ['status' => $wo['status']], ['status' => $to, 'reason' => $reason], 'Closed on the work-order screen without being started');
             if ($to === 'Missed') {
                 wcc_wo_notify_missed($pdo, $wo, $wo_actor);
@@ -263,6 +278,7 @@ try {
            web root to anyone with the address. Now: kept on every save, in a deny-all folder, read only through
            /_maint/wo_photo.php (view_work_orders); a file that is not an image, or cannot be stored, is skipped and logged. */
         $photoDir = __DIR__ . '/../uploads/checklists';
+        $photos_stored = [];   /* taken back when the order is not saved: nothing would list them, and nobody could open them */
         if (isset($_FILES['checklist_photos']) && !wcc_private_dir_ready($photoDir, 'Work-order checklist photos: NOTHING here is served - /_maint/wo_photo.php reads them for whoever may see work orders.')) {
             error_log('[WCC wo_takeover] uploads/checklists could not be made safe: photos of WO ' . $wo_id . ' were not stored');
             unset($_FILES['checklist_photos']);
@@ -281,6 +297,7 @@ try {
                             $filename = 'wo_' . (int)$wo_id . '_task_' . (int)$idx . '_' . time() . '_' . (int)$i . '.' . $ext;
                             if (@move_uploaded_file($tmp_name, $photoDir . '/' . $filename)) {
                                 $paths[] = '/_maint/wo_photo.php?f=' . rawurlencode($filename);
+                                $photos_stored[] = $photoDir . '/' . $filename;
                             } else {
                                 error_log('[WCC wo_takeover] a checklist photo of WO ' . $wo_id . ' could not be stored');
                             }
@@ -325,6 +342,7 @@ try {
             $status_now = $lock->fetchColumn();
             if ($status_now === false || in_array($status_now, WCC_WO_CLOSED_STATES, true)) {
                 $pdo->rollBack();
+                array_map(static fn(string $f): bool => @unlink($f), $photos_stored);
                 die(__($status_now === false ? 'wo.not_found' : 'wo.already_closed'));
             }
             $took = wcc_parts_take($pdo, (string)$wo_id, $part_lines, (int)$tech_id, null, 'wo');
@@ -352,6 +370,7 @@ try {
             $pdo->commit();
         } catch (Throwable $e) {
             if ($pdo->inTransaction()) { $pdo->rollBack(); }
+            array_map(static fn(string $f): bool => @unlink($f), $photos_stored);
             throw $e;
         }
         if ($took['notices'] !== []) {

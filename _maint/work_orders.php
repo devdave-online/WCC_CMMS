@@ -399,7 +399,9 @@ require_once __DIR__ . '/../inc/head.php';
                             /* OP-97: closed, and flagged */
                             echo "<span class='status-open' data-wo-flag='missed'>⚑ " . __e('wo.status.missed') . "</span>";
                         } elseif (($i['covered_by_wo_id'] ?? null) !== null) {   /* OP-106: closed because a higher order holds its work */
-                            echo "<a class='status-pending' data-wo-flag='covered' href='/_maint/wo_takeover.php?wo_id=" . (int)$i['covered_by_wo_id'] . "'>" . __e('pm_overlap.covered_title', ['wo' => wcc_wo_label($i['covered_by_wo_id'])]) . '</a>';
+                            $covered = __e('pm_overlap.covered_title', ['wo' => wcc_wo_label($i['covered_by_wo_id'])]);
+                            echo wcc_wo_can_open() ? "<a class='status-pending' data-wo-flag='covered' href='/_maint/wo_takeover.php?wo_id=" . (int)$i['covered_by_wo_id'] . "'>" . $covered . '</a>'
+                                : "<span class='status-pending' data-wo-flag='covered'>" . $covered . '</span>';
                         } elseif ($stat === 'Cancelled') {
                             echo "<span class='status-open'>" . htmlspecialchars($stat) . "</span>";
                         } else {
@@ -423,7 +425,7 @@ require_once __DIR__ . '/../inc/head.php';
                                 <span data-cn="<?= WCC_CN ?>" data-css="font-weight: 800; color: var(--text-accent); font-size: 0.9em; text-transform: uppercase;"><?= __e('wo.instructions') ?></span><br>
                                 <span data-cn="<?= WCC_CN ?>" data-css="font-size: 0.95em; line-height: 1.4; display: inline-block; margin-top: 5px;"><?= nl2br(htmlspecialchars($i['description'] ?? __('wo.no_instructions'))) ?></span>
                             </div>
-                            <?php if (($i['status'] === 'Scheduled' || $i['status'] === 'In Progress' || $i['status'] === 'Overdue') && (can('manage_work_orders') || can('supervise_work_orders'))): ?>
+                            <?php if (($i['status'] === 'Scheduled' || $i['status'] === 'In Progress' || $i['status'] === 'Overdue') && wcc_wo_can_open()): ?>
                                 <a href="/_maint/wo_takeover.php?wo_id=<?= urlencode((string)$i['wo_id']) ?>" class="btn btn-primary btn-sm">🚀 <?= __e('wo.takeover_btn') ?></a>
                             <?php endif; ?>
                         </div>

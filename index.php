@@ -8,7 +8,7 @@ require_once __DIR__ . '/inc/i18n.php';  /* __js() in the dial below - loaded he
    bounce the visitor to a login page that cannot work. app_settings.installed decides. */
 require_once __DIR__ . '/inc/db.php';
 require_once __DIR__ . '/inc/install.php';
-if (!wcc_install_completed(get_wcc_db_connection())) {
+if (!wcc_install_completed(wcc_entry_connection())) {
     header('Location: /install/');
     exit;
 }

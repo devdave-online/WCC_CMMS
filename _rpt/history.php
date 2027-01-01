@@ -197,6 +197,7 @@ require_once __DIR__ . '/../inc/head.php';
         .hs-stack { min-width: 0; }
         /* the detail header: title, total time and report on one side, the people on the other - each
            group wraps instead of running past the card */
+        .hs-export { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-inline-start: auto; }
         .hs-detail-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;
                           margin-bottom: 12px; border-bottom: 2px solid rgba(30, 58, 138, 0.2); padding-bottom: 6px; }
         .hs-detail-left, .hs-detail-right { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 15px; min-width: 0; }
@@ -355,6 +356,13 @@ require_once __DIR__ . '/../inc/head.php';
             <?php elseif($load_all): ?>
                 <span data-cn="<?= WCC_CN ?>" data-css="font-size:0.85em; color:var(--text-secondary); margin-left:10px;"><?= htmlspecialchars(__n('rpt.history.showing_all', (int)$total_events), ENT_QUOTES, 'UTF-8') ?></span>
                 <a href="?all=0" class="btn btn-sm" data-cn="<?= WCC_CN ?>" data-css="background:rgba(255,255,255,0.05); border:1px solid var(--text-accent); margin-left:10px; color:var(--text-primary);"><?= __e('rpt.history.show_latest') ?></a>
+            <?php endif; ?>
+            <?php if ($total_events > 0): /* the whole history, whatever the filters on this page show: the number says so */ ?>
+            <span class="hs-export" data-history-export>
+                <a class="btn btn-sm" href="/api/tickets_export.php?scope=history&amp;format=csv">⬇ <?= __e('ppcl.records.export_csv') ?></a>
+                <a class="btn btn-sm" href="/api/tickets_export.php?scope=history&amp;format=xlsx">⬇ <?= __e('ppcl.records.export_xlsx') ?></a>
+                <span class="text-muted">(<?= htmlspecialchars(__n('rpt.history.n_events', (int)$total_events), ENT_QUOTES, 'UTF-8') ?>)</span>
+            </span>
             <?php endif; ?>
         </div>
 

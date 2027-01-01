@@ -158,6 +158,26 @@ function wcc_wo_requester(PDO $pdo, int $woId): array
 /** The three states that end a work order. */
 const WCC_WO_CLOSED_STATES = ['Completed', 'Missed', 'Cancelled'];
 
+/** May this person open the work-order screen (_maint/wo_takeover.php)? Every link to it asks this; the page refuses on its own. */
+function wcc_wo_can_open(): bool
+{
+    return can('manage_work_orders') || can('supervise_work_orders');
+}
+
+/**
+ * The order as it is now, its row locked until the transaction ends; null when it is gone or closed. A page read it before the click was
+ * handled: meanwhile the phone or a second window may have closed or started it.
+ * @return array{status:string, started_at:?string, assigned_to:?int}|null
+ */
+function wcc_wo_lock_live(PDO $pdo, int $woId): ?array
+{
+    $st = $pdo->prepare('SELECT status, started_at, assigned_to FROM work_orders WHERE wo_id = ? FOR UPDATE');
+    $st->execute([$woId]);
+    $r = $st->fetch(PDO::FETCH_ASSOC);
+    if ($r === false || in_array($r['status'], WCC_WO_CLOSED_STATES, true)) { return null; }
+    return ['status' => (string)$r['status'], 'started_at' => $r['started_at'], 'assigned_to' => $r['assigned_to'] === null ? null : (int)$r['assigned_to']];
+}
+
 /**
  * Who holds the order: its assignee, if that account still exists (work_orders.assigned_to has no foreign key).
  * @param array<string,mixed> $wo

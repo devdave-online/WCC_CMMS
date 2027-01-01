@@ -718,7 +718,8 @@ require_once __DIR__ . '/../inc/head.php';
                         <span data-cn="<?= WCC_CN ?>" data-css="font-size:0.85em; color:var(--text-secondary);">${esc(statusLbl)}: <strong data-cn="<?= WCC_CN ?>" data-css="color:${statusColor}">${esc(statusText)}</strong></span>
                     </div>
                     <div>
-                        <button class="nav-btn primary" data-cn="<?= WCC_CN ?>" data-on-click="window.location.href='/_maint/wo_takeover.php?wo_id=${woId}'">${esc(openLbl)}</button>
+                        <?php if (wcc_wo_can_open()): ?><button class="nav-btn primary" data-cn="<?= WCC_CN ?>" data-on-click="window.location.href='/_maint/wo_takeover.php?wo_id=${woId}'">${esc(openLbl)}</button><?php endif; ?>
+
                     </div>
                 `;
                 if (ev.plan && ev.plan.may) { card.lastElementChild.appendChild(planButton(ev.plan, t('pm_plan.change'))); }

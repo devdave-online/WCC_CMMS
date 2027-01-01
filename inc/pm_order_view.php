@@ -8,6 +8,7 @@
 require_once __DIR__ . '/i18n.php';
 require_once __DIR__ . '/pm_overlap.php';
 require_once __DIR__ . '/csrf.php';
+require_once __DIR__ . '/workorders.php';   /* wcc_wo_can_open() */
 
 /** A stored day as people read it. */
 function wcc_pm_day(string $day): string
@@ -60,7 +61,8 @@ function wcc_pm_order_box(PDO $pdo, array $wo): string
 function wcc_pm_overlap_table(array $rows, bool $decide, string $action, array $back = []): string
 {
     $e = static fn(string $s): string => htmlspecialchars($s, ENT_QUOTES, 'UTF-8');
-    $wo = static fn(int $id): string => ' <a href="/_maint/wo_takeover.php?wo_id=' . $id . '">' . $e(wcc_wo_label($id)) . '</a>';
+    $open = wcc_wo_can_open();   /* the calendar is for everyone who may see orders; the order's own screen is not */
+    $wo = static fn(int $id): string => $open ? ' <a href="/_maint/wo_takeover.php?wo_id=' . $id . '">' . $e(wcc_wo_label($id)) . '</a>' : ' ' . $e(wcc_wo_label($id));
     $h = '<ul class="pm-ov-list">';
     foreach ($rows as $o) {
         $state = (string)$o['state'];

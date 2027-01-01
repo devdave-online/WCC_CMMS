@@ -27,6 +27,9 @@ final class WccDatabase
 
     private static ?PDO $connection = null;
 
+    /** The last attempt to connect failed. inc/error.php asks: a page that cannot reach the database must not build a menu from it. */
+    public static bool $unreachable = false;
+
     /**
      * The connection settings, resolved once, for everything that talks to the database.
      *
@@ -91,7 +94,9 @@ final class WccDatabase
             try {
                 self::$connection = new PDO($dsn, $user, $password, $options);
                 self::$connection->exec("SET SESSION sql_mode = '" . self::SQL_MODE . "'");
+                self::$unreachable = false;
             } catch (PDOException $e) {
+                self::$unreachable = true;
                 error_log('[WCC DB] Connection failed: ' . $e->getMessage());
                 throw new RuntimeException('Critical database connection failure. Check server logs.', 0, $e);
             }

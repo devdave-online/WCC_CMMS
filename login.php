@@ -8,7 +8,8 @@ require_once __DIR__ . '/inc/session.php'; // hardened session bootstrap
 require_once __DIR__ . '/inc/db.php';
 require_once __DIR__ . '/inc/ratelimit.php';
 require_once __DIR__ . '/inc/csrf.php';   /* the sign-in form's token - login CSRF, below */
-$pdo = get_wcc_db_connection();
+require_once __DIR__ . '/inc/install.php';
+$pdo = wcc_entry_connection();
 
 $error = "";
 $message = "";

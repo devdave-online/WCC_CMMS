@@ -12,6 +12,7 @@ require_once __DIR__ . '/i18n.php';
 require_once __DIR__ . '/pm_plan.php';
 require_once __DIR__ . '/pm_plan_make.php';
 require_once __DIR__ . '/pm_line_days.php';
+require_once __DIR__ . '/workorders.php';   /* wcc_wo_can_open() */
 
 /** The states in the order they are listed, each with its sign: it must read without colour. */
 const WCC_PM_PLAN_STATES = ['planned' => '○', 'ordered' => '◐', 'late' => '!', 'done' => '✓', 'missed' => '⚑', 'covered' => '↗', 'skipped' => '–'];
@@ -255,7 +256,7 @@ function wcc_pm_plan_sheet(array $y, array $levels): array
 function wcc_pm_plan_chip_data(array $i, array $levels, string $machine): array
 {
     return ['machine' => $machine, 'm' => $i['machine'], 'title' => $i['title'], 'level' => (string)($levels[$i['level']]['name'] ?? ''), 'day' => wcc_pm_plan_day($i['date']), 'date' => $i['date'], 'state' => wcc_pm_plan_state_name($i['state']),
-            'sign' => WCC_PM_PLAN_STATES[$i['state']], 'time' => __('pm_plan.n_minutes', ['n' => $i['minutes']]), 'wo' => $i['wo'], 'job' => $i['job'], 'v' => $i['version'], 'may' => $i['may'], 'notes' => wcc_pm_plan_notes($i)];
+            'sign' => WCC_PM_PLAN_STATES[$i['state']], 'time' => __('pm_plan.n_minutes', ['n' => $i['minutes']]), 'wo' => wcc_wo_can_open() ? $i['wo'] : 0, 'job' => $i['job'], 'v' => $i['version'], 'may' => $i['may'], 'notes' => wcc_pm_plan_notes($i)];
 }
 
 /** One job as a button that opens the details window. @param array<int, array<string,mixed>> $levels */

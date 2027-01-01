@@ -57,6 +57,7 @@ try {
        with no next step, and pretending its Takeover button still works is how it would sit
        here for ever. */
     require_once __DIR__ . '/../inc/ticket_workflow.php';
+    require_once __DIR__ . '/../inc/workorders.php';   /* wcc_wo_can_open() */
     $wf_mode = wcc_ticket_mode($pdo);
     $count_stranded = 0;
     foreach ($tickets as $t) {
@@ -139,7 +140,7 @@ try {
    _maint/pm_calendar.php view_work_orders. Hiding a link decides nothing: each target still checks. */
 $can_takeover = can('takeover_tickets');
 $can_closeout = can('closeout_tickets');
-$can_wo_takeover = can('manage_work_orders') || can('supervise_work_orders');
+$can_wo_takeover = wcc_wo_can_open();
 $can_register = can('create_tickets');
 $can_pm_calendar = can('view_work_orders');
 $can_hold = can('hold_tickets');   /* OP-64: any open ticket, every mode - Supervisors too */

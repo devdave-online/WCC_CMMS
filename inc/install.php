@@ -52,6 +52,26 @@ function wcc_install_completed(PDO $pdo): bool
     return !wcc_install_admin_missing($pdo);   /* older install, no toggle row */
 }
 
+/**
+ * The connection for the two pages anybody may open first (/ and login.php). On a new server the database does not exist yet: that is
+ * setup, which creates it. A server that cannot be reached is not: people get the plain error page. Both used to be an empty page, because
+ * the failure came before inc/error.php was loaded (2027-01-01).
+ */
+function wcc_entry_connection(): PDO
+{
+    require_once __DIR__ . '/error.php';
+    try {
+        return get_wcc_db_connection();
+    } catch (RuntimeException $e) {
+        $cause = $e->getPrevious();
+        if ($cause instanceof PDOException && (int)($cause->errorInfo[1] ?? $cause->getCode()) === 1049) {   /* unknown database */
+            header('Location: /install/');
+            exit;
+        }
+        throw $e;   /* inc/error.php's handler */
+    }
+}
+
 /** Record that setup is finished. Called once, when the first administrator exists. */
 function wcc_install_mark_done(PDO $pdo): void
 {

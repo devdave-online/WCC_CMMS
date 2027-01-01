@@ -69,7 +69,7 @@ require_once __DIR__ . '/../inc/head.php';
             <div data-cn="<?= WCC_CN ?>" data-css="display:flex; gap:15px; align-items:center;">
                 <span data-cn="<?= WCC_CN ?>" data-css="color:var(--text-secondary); font-size:0.9em;"><?= __e('rpt.setup_vault_analytics.last_calculated', ['at' => (string)$last_updated]) ?></span>
                 <a href="?run_cron=1&csrf=<?= wcc_csrf_token() ?>" class="btn">🔄 <?= __e('rpt.setup_vault_analytics.run_analytics_engine_now') ?></a>
-                <a href="/_mgmt/app_settings.php" class="nav-btn">⬅️ <?= __e('rpt.setup_vault_analytics.back') ?></a>
+                <a href="<?= can('manage_settings') ? '/_mgmt/app_settings.php' : '/_rpt/statistics.php' ?>" class="nav-btn">⬅️ <?= __e('rpt.setup_vault_analytics.back') ?></a>
             </div>
         </div>
         

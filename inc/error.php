@@ -55,6 +55,14 @@ function wcc_user_error(string $userMessage, string $logDetails = '', int $statu
         $userMessage = __('error.with_reason', ['message' => (string)preg_replace('/[\s.:。．।۔]+$/u', '', $userMessage), 'reason' => $explain[1]]);
     }
 
+    /* No database: say that, as 503, and leave out the menu, which is built from it - it failed inside this page and left people a blank one
+       (2027-01-01). The API answers stay as they were: clients read their status. */
+    $dbDown = class_exists('WccDatabase', false) && WccDatabase::$unreachable && strpos($_SERVER['REQUEST_URI'] ?? '', '/api/') === false;
+    if ($dbDown && $statusCode === 500) {
+        $statusCode = 503;
+        $userMessage = __('api.msg.database_unavailable');
+    }
+
     if (!headers_sent()) { http_response_code($statusCode); }   /* a page that fails after its first byte has already sent one */
 
     // For API calls, return JSON
@@ -100,7 +108,7 @@ function wcc_user_error(string $userMessage, string $logDetails = '', int $statu
     <body>
         <?php 
         // Try to include nav if possible
-        if (file_exists(__DIR__ . '/../nav.php')) {
+        if (!$dbDown && file_exists(__DIR__ . '/../nav.php')) {
             include __DIR__ . '/../nav.php'; 
         }
         ?>

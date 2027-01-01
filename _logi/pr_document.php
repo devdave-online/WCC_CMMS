@@ -5,7 +5,11 @@ require_once __DIR__ . '/../inc/i18n.php';   /* __() / __e() below - loaded here
 require_once __DIR__ . '/../inc/csp.php';   /* WCC_CN - the nonce this file's markup carries */
 include __DIR__ . '/../auth.php';
 require_once __DIR__ . '/../rbac.php';
-require_perm('approve_purchase_orders');
+/* Purchase Requests and Purchase Orders both offer this document on every line, so whoever opens either page may read it. It asked for
+   approve_purchase_orders alone, and refused the people who raise and who receive (2027-01-01). Same rule as po_invoice.php. */
+if (!can('view_purchase_requests') && !can('fulfill_purchase_orders')) {
+    require_perm('approve_purchase_orders');   /* the standard refusal (403) */
+}
 
 if (!isset($_GET['po_id'])) {
     wcc_user_error(__('logi.pr_document.no_id'), '', 400);
