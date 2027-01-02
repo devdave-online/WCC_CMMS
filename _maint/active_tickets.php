@@ -218,6 +218,18 @@ require_once __DIR__ . '/../inc/head.php';
         #activeTicketsTable tbody tr.parent-row > td.at-id { white-space: nowrap; overflow-wrap: normal; }
     }
 
+    /* A laptop window with the menu open: eight columns in about 950 to 1350 px. The air between the columns
+       and the one-line buttons give up their room first, so the badges, the ID and the clocks keep theirs. */
+    @media (min-width: 1201px) and (max-width: 1700px) {
+        #activeTicketsTable thead th, #activeTicketsTable tr.parent-row > td { padding-left: 6px; padding-right: 6px; }
+        #activeTicketsTable tr.parent-row > td:nth-child(5) { min-width: 168px; }
+        #activeTicketsTable tr.parent-row > td:nth-child(7) { min-width: 84px; }
+        #activeTicketsTable .at-actions .action-btn { white-space: normal; padding-left: 8px; padding-right: 8px; }
+    }
+    @media (min-width: 1201px) and (max-width: 1340px) {
+        #activeTicketsTable thead th, #activeTicketsTable tr.parent-row > td { padding-left: 4px; padding-right: 4px; }
+    }
+
     /* Cells holding several pieces keep them in ONE block, so on a phone (the .table-cards collapse in
        css/global.css makes each cell a flex row: label, then content) they stack under each other
        instead of standing side by side past the card's edge. */
@@ -308,6 +320,11 @@ require_once __DIR__ . '/../inc/head.php';
         padding: 2px 6px; border-radius: var(--radius-sm); margin-left: 5px;
         vertical-align: top; border: 1px solid var(--status-escalated-border);
     }
+    /* A badge is one line, like the status pill above it. Only where the table has no room left for that
+       (data-wcc-tight, set by js/wcc-ui.js: a small window or a long language) may it take two even lines. */
+    .repeat-chip, .idle-chip { display: inline-block; max-width: 100%; white-space: nowrap; }
+    .repeat-chip { margin-left: 0; }   /* it stands under the machine name as often as behind it */
+    table[data-wcc-tight] .repeat-chip, table[data-wcc-tight] .idle-chip { white-space: normal; text-wrap: balance; line-height: 1.25; }
     .hold-chip { background: var(--warning-bg) !important; color: var(--warning) !important; border: 1px solid var(--warning-border) !important; }
     .idle-chip {
         display: inline-block; margin-top: 6px; font-size: var(--fs-xs);

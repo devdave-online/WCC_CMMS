@@ -376,6 +376,7 @@ function wccLockAccordionTableColumns(table) {
 
     // Measure with auto layout at content size (clear any previous lock)
     table.removeAttribute('data-wcc-wrap');
+    table.removeAttribute('data-wcc-tight');
     table.style.tableLayout = 'auto';
     table.style.width = 'max-content';
     table.style.minWidth = '';
@@ -454,7 +455,14 @@ function wccLockAccordionTableColumns(table) {
             table.style.tableLayout = 'auto';
             table.style.width = 'min-content';
             var minW = [];
-            for (c = 0; c < colCount; c++) { minW[c] = Math.ceil(ths[c].getBoundingClientRect().width); }
+            var minTotal = 0;
+            for (c = 0; c < colCount; c++) { minW[c] = Math.ceil(ths[c].getBoundingClientRect().width); minTotal += minW[c]; }
+            /* Not even that fits: a page may let its one-line badges wrap under data-wcc-tight instead of
+               having them run into the next column. Measure again, now that they can. */
+            if (minTotal > room) {
+                table.setAttribute('data-wcc-tight', '1');
+                for (c = 0; c < colCount; c++) { minW[c] = Math.ceil(ths[c].getBoundingClientRect().width); }
+            }
             var deficit = 0, give = 0;
             for (c = 0; c < colCount; c++) {
                 if (px[c] < minW[c]) { deficit += minW[c] - px[c]; px[c] = minW[c]; }
